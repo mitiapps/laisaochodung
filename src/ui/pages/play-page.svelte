@@ -148,6 +148,7 @@
         {runKey}
         onpause={togglePause}
         ondismiss={(id) => (stack = dismissToast(stack, id))}
+        onlook={(move) => camera?.look(move, 'drag')}
       />
     {/if}
 

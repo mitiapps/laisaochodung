@@ -1,9 +1,11 @@
 /**
  * Static world colliders and collision events.
  *
- * - Ground: one flat box under the whole map (every MVP map is flat).
- * - Kerbs: a low box along every pavement polygon edge. Wheel rays see kerb tops, so vehicles can
- *   mount a pavement; the chassis clears them unless it bottoms out.
+ * - Ground: one flat box under the whole map (every MVP map is flat); on the endless map one box
+ *   per loaded chunk (`chunk-colliders.js`).
+ * - Kerbs: a low box along every pavement polygon edge, except on the endless map's chunk borders.
+ *   Wheel rays see kerb tops, so vehicles can mount a pavement; the chassis clears them unless it
+ *   bottoms out.
  * - Obstacles: a wall box of the obstacle height along every footprint edge, which is exact for
  *   any polygon, convex or not.
  * - Solid props: trees and poles as a thin cylinder, clusters (parked motorbikes, stalls, bus
@@ -25,6 +27,7 @@ import { DT, KERB_HEIGHT_M } from '../contracts/units.js';
 import { NO_VIOLATIONS } from '../contracts/telemetry.js';
 import { headingVector, pointInPolygon } from '../geometry/index.js';
 import { mapIndex } from '../map-query/index.js';
+import { isSeamEdge } from '../world/endless/index.js';
 import { GROUP, interactionGroups } from '../physics/collision-groups.js';
 import { headingQuat } from '../physics/vehicle.js';
 
@@ -97,32 +100,134 @@ function mapPoints(map) {
 }
 
 /**
- * Adds one box along a polygon edge.
- * @param {Rapier} R Rapier.
- * @param {World} world World.
+ * One static collider to create: a box or an upright cylinder, turned to `heading` about +Y.
+ * @typedef {object} ColliderSpec
+ * @property {'cuboid' | 'cylinder'} shape Shape.
+ * @property {{x: number, y: number, z: number}} half Half extents of a box; a cylinder uses `y` as
+ *   its half height and `x` as its radius.
+ * @property {{x: number, y: number, z: number}} pos Centre.
+ * @property {number} heading Rotation about +Y.
+ * @property {number} groups Packed interaction groups.
+ * @property {number} friction Friction coefficient.
+ * @property {BodyTag} tag What the collider is.
+ */
+
+/** Rapier's default collider friction, which every static but the ground keeps. */
+const DEFAULT_FRICTION = 0.5;
+
+/** Ground friction. */
+const GROUND_FRICTION = 0.8;
+
+/**
+ * A box along a polygon edge.
  * @param {Vec2} a Edge start.
  * @param {Vec2} b Edge end.
  * @param {number} height Box height.
  * @param {number} thickness Box thickness.
  * @param {number} groups Packed interaction groups.
- * @returns {number | null} Collider handle, or null for a degenerate edge.
+ * @param {BodyTag} tag Tag.
+ * @returns {ColliderSpec | null} Spec, or null for a degenerate edge.
  */
-function edgeBox(R, world, a, b, height, thickness, groups) {
+function edgeBox(a, b, height, thickness, groups, tag) {
   const dx = b[0] - a[0];
   const dz = b[1] - a[1];
   const len = Math.hypot(dx, dz);
   if (len < 1e-3) return null;
-  // Box +X along the edge: a rotation about +Y by the edge heading.
-  const heading = Math.atan2(-dz, dx);
-  const desc = R.ColliderDesc.cuboid(len / 2, height / 2, thickness / 2)
-    .setTranslation((a[0] + b[0]) / 2, height / 2, (a[1] + b[1]) / 2)
-    .setRotation(headingQuat(heading))
-    .setCollisionGroups(groups);
-  return world.createCollider(desc).handle;
+  return {
+    shape: 'cuboid',
+    half: { x: len / 2, y: height / 2, z: thickness / 2 },
+    pos: { x: (a[0] + b[0]) / 2, y: height / 2, z: (a[1] + b[1]) / 2 },
+    // Box +X along the edge: a rotation about +Y by the edge heading.
+    heading: Math.atan2(-dz, dx),
+    groups,
+    friction: DEFAULT_FRICTION,
+    tag,
+  };
 }
 
 /**
- * Builds the static colliders of a map.
+ * The ground box under a rectangle, its top at y = 0.
+ * @param {{minX: number, maxX: number, minZ: number, maxZ: number}} b Rectangle.
+ * @returns {ColliderSpec} Spec.
+ */
+export function groundSpec(b) {
+  return {
+    shape: 'cuboid',
+    half: { x: (b.maxX - b.minX) / 2, y: 0.5, z: (b.maxZ - b.minZ) / 2 },
+    pos: { x: (b.minX + b.maxX) / 2, y: -0.5, z: (b.minZ + b.maxZ) / 2 },
+    heading: 0,
+    groups: interactionGroups(GROUP.GROUND, 0xffff),
+    friction: GROUND_FRICTION,
+    tag: { kind: 'ground', id: null },
+  };
+}
+
+/**
+ * The kerb, obstacle and solid prop colliders of a set of map elements. With `endless`, a
+ * pavement edge on a chunk border is a seam, where the pavement goes on into the next chunk: no
+ * kerb there.
+ * @param {Pick<GameMap, 'pavements' | 'obstacles' | 'props'>} elements Elements.
+ * @param {boolean} endless The elements belong to an endless map.
+ * @returns {ColliderSpec[]} Specs.
+ */
+export function staticColliderSpecs(elements, endless) {
+  /** @type {ColliderSpec[]} */
+  const specs = [];
+  const kerbGroups = interactionGroups(GROUP.KERB, 0xffff);
+  for (const pavement of elements.pavements) {
+    const ring = pavement.polygon;
+    ring.forEach((a, i) => {
+      const b = ring[(i + 1) % ring.length];
+      if (endless && isSeamEdge(a, b)) return;
+      const spec = edgeBox(a, b, KERB_HEIGHT_M, KERB_THICKNESS_M, kerbGroups, { kind: 'kerb', id: null });
+      if (spec) specs.push(spec);
+    });
+  }
+
+  const staticGroups = interactionGroups(GROUP.STATIC, GROUP.EGO);
+  for (const obstacle of elements.obstacles) {
+    if (!(obstacle.height > 0)) throw new RangeError(`Obstacle ${obstacle.id} needs a positive height`);
+    const ring = obstacle.footprint;
+    ring.forEach((a, i) => {
+      const spec = edgeBox(a, ring[(i + 1) % ring.length], obstacle.height, WALL_THICKNESS_M, staticGroups, { kind: 'static', id: obstacle.id });
+      if (spec) specs.push(spec);
+    });
+  }
+
+  for (const prop of elements.props ?? []) {
+    if (!prop.solid) continue;
+    const c = PROP_COLLIDERS[prop.kind];
+    if (!c) throw new RangeError(`Prop ${prop.id} has an unknown kind ${String(prop.kind)}`);
+    specs.push({
+      shape: c.shape === 'cylinder' ? 'cylinder' : 'cuboid',
+      half: c.shape === 'cylinder' ? { x: c.radius, y: c.height / 2, z: c.radius } : { x: c.length / 2, y: c.height / 2, z: c.width / 2 },
+      pos: { x: prop.pos.x, y: c.height / 2, z: prop.pos.z },
+      heading: prop.heading,
+      groups: staticGroups,
+      friction: DEFAULT_FRICTION,
+      tag: { kind: 'static', id: prop.id },
+    });
+  }
+  return specs;
+}
+
+/**
+ * Creates the collider of a spec.
+ * @param {Rapier} R Rapier.
+ * @param {World} world World.
+ * @param {ColliderSpec} spec Spec.
+ * @returns {Collider} Collider.
+ */
+export function createSpecCollider(R, world, spec) {
+  const desc = spec.shape === 'cylinder' ? R.ColliderDesc.cylinder(spec.half.y, spec.half.x) : R.ColliderDesc.cuboid(spec.half.x, spec.half.y, spec.half.z);
+  desc.setTranslation(spec.pos.x, spec.pos.y, spec.pos.z).setRotation(headingQuat(spec.heading)).setFriction(spec.friction).setCollisionGroups(spec.groups);
+  return world.createCollider(desc);
+}
+
+/**
+ * Builds the static colliders of a whole map at once: one ground box past every map point, then
+ * every kerb, obstacle and solid prop. The sim builds an endless map chunk by chunk instead
+ * (`chunk-colliders.js`).
  * @param {Rapier} R Rapier.
  * @param {World} world World.
  * @param {GameMap} map Map.
@@ -134,51 +239,16 @@ export function buildWorldColliders(R, world, map) {
   const pts = mapPoints(map);
   const xs = pts.map((p) => p[0]);
   const zs = pts.map((p) => p[1]);
-  const minX = Math.min(...xs) - GROUND_MARGIN_M;
-  const maxX = Math.max(...xs) + GROUND_MARGIN_M;
-  const minZ = Math.min(...zs) - GROUND_MARGIN_M;
-  const maxZ = Math.max(...zs) + GROUND_MARGIN_M;
-  const ground = world.createCollider(
-    R.ColliderDesc.cuboid((maxX - minX) / 2, 0.5, (maxZ - minZ) / 2)
-      .setTranslation((minX + maxX) / 2, -0.5, (minZ + maxZ) / 2)
-      .setFriction(0.8)
-      .setCollisionGroups(interactionGroups(GROUP.GROUND, 0xffff)),
-  );
-  tags.set(ground.handle, { kind: 'ground', id: null });
-
-  const kerbGroups = interactionGroups(GROUP.KERB, 0xffff);
-  for (const pavement of map.pavements) {
-    const ring = pavement.polygon;
-    ring.forEach((a, i) => {
-      const h = edgeBox(R, world, a, ring[(i + 1) % ring.length], KERB_HEIGHT_M, KERB_THICKNESS_M, kerbGroups);
-      if (h !== null) tags.set(h, { kind: 'kerb', id: null });
-    });
-  }
-
-  const staticGroups = interactionGroups(GROUP.STATIC, GROUP.EGO);
-  for (const obstacle of map.obstacles) {
-    if (!(obstacle.height > 0)) throw new RangeError(`Obstacle ${obstacle.id} needs a positive height`);
-    const ring = obstacle.footprint;
-    ring.forEach((a, i) => {
-      const h = edgeBox(R, world, a, ring[(i + 1) % ring.length], obstacle.height, WALL_THICKNESS_M, staticGroups);
-      if (h !== null) tags.set(h, { kind: 'static', id: obstacle.id });
-    });
-  }
-
-  for (const prop of map.props ?? []) {
-    if (!prop.solid) continue;
-    const spec = PROP_COLLIDERS[prop.kind];
-    if (!spec) throw new RangeError(`Prop ${prop.id} has an unknown kind ${String(prop.kind)}`);
-    const desc =
-      spec.shape === 'cylinder'
-        ? R.ColliderDesc.cylinder(spec.height / 2, spec.radius)
-        : R.ColliderDesc.cuboid(spec.length / 2, spec.height / 2, spec.width / 2);
-    desc
-      .setTranslation(prop.pos.x, spec.height / 2, prop.pos.z)
-      .setRotation(headingQuat(prop.heading))
-      .setCollisionGroups(staticGroups);
-    tags.set(world.createCollider(desc).handle, { kind: 'static', id: prop.id });
-  }
+  const specs = [
+    groundSpec({
+      minX: Math.min(...xs) - GROUND_MARGIN_M,
+      maxX: Math.max(...xs) + GROUND_MARGIN_M,
+      minZ: Math.min(...zs) - GROUND_MARGIN_M,
+      maxZ: Math.max(...zs) + GROUND_MARGIN_M,
+    }),
+    ...staticColliderSpecs(map, map.kind === 'endless'),
+  ];
+  for (const spec of specs) tags.set(createSpecCollider(R, world, spec).handle, spec.tag);
   return tags;
 }
 

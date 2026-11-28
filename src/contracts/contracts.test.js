@@ -66,7 +66,7 @@ describe('key bindings', () => {
   it('covers every action once, with unique keys and Vietnamese labels', () => {
     const actions = KEY_BINDINGS.map((b) => b.action);
     expect(new Set(actions).size).toBe(actions.length);
-    expect(actions).toHaveLength(17);
+    expect(actions).toHaveLength(18);
     const keys = KEY_BINDINGS.flatMap((b) => b.keys);
     expect(new Set(keys).size).toBe(keys.length);
     expect(KEY_BINDINGS.every((b) => b.label.vi.length > 0)).toBe(true);
@@ -77,6 +77,8 @@ describe('key bindings', () => {
       mode: 'hold',
       label: { vi: 'Lùi xe bằng chân (xe máy)' },
     });
+    // Free-look: a hold on C, handled outside the sim step like the camera key.
+    expect(KEY_BINDINGS.find((b) => b.action === 'look')).toEqual({ action: 'look', keys: ['KeyC'], mode: 'hold', label: { vi: 'Nhìn quanh xe (giữ)' } });
   });
 
   it('binds no key that needs a modifier, Tab, Enter or a function key', () => {
@@ -426,8 +428,9 @@ describe('catalog and HUD fixtures', () => {
     }
   });
 
-  it('map index and credits have two entries each', () => {
-    expect(json('tests/fixtures/maps-index.json')).toHaveLength(2);
+  it('map index has one entry per map kind and credits two entries', () => {
+    const index = json('tests/fixtures/maps-index.json');
+    expect(index.map((/** @type {{kind: string}} */ e) => e.kind)).toEqual(['tutorial', 'osm', 'endless']);
     const credits = json('tests/fixtures/credits.json');
     expect(credits).toHaveLength(2);
     expect(credits.some((/** @type {{ownWork: boolean}} */ c) => c.ownWork)).toBe(true);

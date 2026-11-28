@@ -230,6 +230,71 @@ function lambertCopy(source) {
 }
 
 /**
+ * One mesh part of a loaded prop model, fitted to the prop's local frame.
+ * @typedef {object} ModelPart
+ * @property {BufferGeometry} geometry Part geometry (owned by the shared model).
+ * @property {Material | Material[]} material Part material (owned by the shared model).
+ * @property {Matrix4} local Part placement in the prop frame: the kit yaw, the fit to
+ *   `PROP_HEIGHT_M`, the base on the ground and the part's own transform.
+ */
+
+/**
+ * The mesh parts of a loaded model, scaled to the kind's height with their base centre at the
+ * origin and turned by the kit yaw.
+ * @param {{scene: import('three').Object3D}} gltf Loaded model.
+ * @param {PropModelKey} key Kind key.
+ * @param {PropModel} model Kit entry.
+ * @returns {ModelPart[]} Parts, at least one.
+ */
+function modelParts(gltf, key, model) {
+  const scene = gltf.scene;
+  scene.updateMatrixWorld(true);
+  const box = new Box3().setFromObject(scene);
+  const size = box.getSize(new Vector3());
+  if (!(size.y > 0)) throw new Error(`${model.path} has no height`);
+  const k = PROP_HEIGHT_M[key] / size.y;
+  const centre = box.getCenter(new Vector3());
+  const fit = new Matrix4()
+    .makeRotationY(model.yawOffset)
+    .multiply(new Matrix4().makeScale(k, k, k))
+    .multiply(new Matrix4().makeTranslation(-centre.x, -box.min.y, -centre.z));
+  /** @type {ModelPart[]} */
+  const parts = [];
+  scene.traverse((o) => {
+    const part = /** @type {import('three').Mesh} */ (o);
+    if (!part.isMesh) return;
+    parts.push({ geometry: part.geometry, material: part.material, local: new Matrix4().multiplyMatrices(fit, part.matrixWorld) });
+  });
+  if (parts.length === 0) throw new Error(`${model.path} has no mesh`);
+  return parts;
+}
+
+/**
+ * Lambert copies of model materials, one per source, owned by whoever holds the map.
+ * @param {boolean} lambert Whether to copy at all.
+ * @returns {{drawn: (source: Material) => Material, dispose: () => void}} Mapper and its free.
+ */
+function drawnMaterials(lambert) {
+  /** @type {Map<Material, MeshLambertMaterial>} */
+  const copies = new Map();
+  return {
+    drawn(source) {
+      if (!lambert) return source;
+      let copy = copies.get(source);
+      if (!copy) {
+        copy = lambertCopy(source);
+        copies.set(source, copy);
+      }
+      return copy;
+    },
+    dispose() {
+      for (const copy of copies.values()) copy.dispose();
+      copies.clear();
+    },
+  };
+}
+
+/**
  * Builds one instanced layer into `group`.
  * @param {Group} group Parent.
  * @param {PropModelKey} key Kind key.
@@ -262,51 +327,25 @@ export function buildPropLayer(group, key, instances, material, model, { lambert
   let disposed = false;
   /** @type {InstancedMesh[]} */
   const loaded = [];
-  /** @type {Map<Material, MeshLambertMaterial>} Lambert copies the layer owns, by source. */
-  const copies = new Map();
-  /**
-   * The material a model part is drawn with.
-   * @param {Material} source Part material.
-   * @returns {Material} Material.
-   */
-  const drawn = (source) => {
-    if (!lambert) return source;
-    let copy = copies.get(source);
-    if (!copy) {
-      copy = lambertCopy(source);
-      copies.set(source, copy);
-    }
-    return copy;
-  };
+  // Lambert copies the layer owns, by source.
+  const copies = drawnMaterials(lambert);
+  const drawn = copies.drawn;
 
   if (model) {
-    const modelPath = model.path;
-    const turn = new Matrix4().makeRotationY(model.yawOffset);
-    loadModel(modelPath)
+    loadModel(model.path)
       .then((gltf) => {
         if (disposed) return;
-        const scene = gltf.scene;
-        scene.updateMatrixWorld(true);
-        const box = new Box3().setFromObject(scene);
-        const size = box.getSize(new Vector3());
-        if (!(size.y > 0)) throw new Error(`${modelPath} has no height`);
-        const k = PROP_HEIGHT_M[key] / size.y;
-        const centre = box.getCenter(new Vector3());
-        const fit = turn.multiply(new Matrix4().makeScale(k, k, k)).multiply(new Matrix4().makeTranslation(-centre.x, -box.min.y, -centre.z));
-        scene.traverse((o) => {
-          const part = /** @type {import('three').Mesh} */ (o);
-          if (!part.isMesh) return;
-          const local = new Matrix4().multiplyMatrices(fit, part.matrixWorld);
-          const inst = new InstancedMesh(part.geometry, Array.isArray(part.material) ? part.material.map(drawn) : drawn(part.material), instances.length);
+        for (const part of modelParts(gltf, key, model)) {
+          const material = Array.isArray(part.material) ? part.material.map(drawn) : drawn(part.material);
+          const inst = new InstancedMesh(part.geometry, material, instances.length);
           inst.name = `scenery-prop-${key}-model`;
           inst.castShadow = false;
           inst.receiveShadow = true;
-          instances.forEach((p, i) => inst.setMatrixAt(i, placementMatrix(p, m).multiply(local)));
+          instances.forEach((p, i) => inst.setMatrixAt(i, placementMatrix(p, m).multiply(part.local)));
           inst.instanceMatrix.needsUpdate = true;
           inst.computeBoundingSphere();
           loaded.push(inst);
-        });
-        if (loaded.length === 0) throw new Error(`${modelPath} has no mesh`);
+        }
         group.remove(mesh);
         geometry.dispose();
         meshes.length = 0;
@@ -327,7 +366,194 @@ export function buildPropLayer(group, key, instances, material, model, { lambert
       geometry.dispose();
       mesh.dispose();
       for (const inst of loaded) inst.dispose();
-      for (const copy of copies.values()) copy.dispose();
+      copies.dispose();
+    },
+  };
+}
+
+/**
+ * One pooled instanced layer of an endless map: a fixed number of slots shared by every loaded
+ * chunk. A chunk takes slots for its props and gives them back on unload; a free slot holds a
+ * zero-scale matrix, so it draws nothing. The layer grows (reallocating its meshes) when the slots
+ * run out, so a chunk never loses props. Its meshes are never frustum-culled: their instances
+ * spread over the whole window and change as chunks come and go.
+ * @typedef {object} PropPool
+ * @property {(instances: PropInstance[]) => number[]} alloc Takes one slot per instance and fills it.
+ * @property {(slots: number[]) => void} free Gives slots back.
+ * @property {() => import('three').InstancedMesh[]} meshes Current meshes (the primitive, or the
+ *   model parts once loaded).
+ * @property {() => {capacity: number, live: number, free: number}} stats Slot counts.
+ * @property {() => void} dispose Free what the pool owns (not the shared loaded models).
+ */
+
+const ZERO_MATRIX = Object.freeze(new Matrix4().makeScale(0, 0, 0));
+
+/**
+ * Builds one pooled instanced layer into `group`.
+ * @param {Group} group Parent.
+ * @param {PropModelKey} key Kind key.
+ * @param {Material} material Shared vertex-coloured material of the primitives.
+ * @param {PropModel | undefined} model Model of the kind, or undefined for the primitive only.
+ * @param {{lambert?: boolean, capacity?: number}} [options] `lambert` as in `buildPropLayer`;
+ *   `capacity`: slots to start with (at least 1).
+ * @returns {PropPool} Pool.
+ */
+export function createPropPool(group, key, material, model, { lambert = false, capacity = 64 } = {}) {
+  let cap = Math.max(1, Math.ceil(capacity));
+  /** Placement of every slot (zero for a free one), 16 floats each. */
+  let placements = new Float32Array(cap * 16);
+  /** Tint of every slot, 3 floats each. */
+  let tints = new Float32Array(cap * 3);
+  /** Slots in use or freed: the high-water mark, which is the drawn count. */
+  let count = 0;
+  /** @type {number[]} */
+  const freeSlots = [];
+  const primitive = /** @type {BufferGeometry} */ (primitiveShape(key).toGeometry());
+  /** @type {{geometry: BufferGeometry, material: Material | Material[], local: Matrix4 | null, tinted: boolean, mesh: InstancedMesh}[]} */
+  let layers = [];
+  const copies = drawnMaterials(lambert);
+  let disposed = false;
+  const m = new Matrix4();
+  const out = new Matrix4();
+  const color = new Color();
+
+  /**
+   * A layer mesh of the current capacity, holding the current slots.
+   * @param {BufferGeometry} geometry Geometry.
+   * @param {Material | Material[]} mat Material.
+   * @param {Matrix4 | null} local Part placement, or null for the primitive.
+   * @param {boolean} tinted Whether the slots carry their tint (the primitive only, as in `buildPropLayer`).
+   * @returns {InstancedMesh} Mesh.
+   */
+  const makeMesh = (geometry, mat, local, tinted) => {
+    const mesh = new InstancedMesh(geometry, mat, cap);
+    mesh.name = local ? `scenery-prop-${key}-model` : `scenery-prop-${key}`;
+    mesh.castShadow = false;
+    mesh.receiveShadow = true;
+    mesh.frustumCulled = false;
+    if (tinted) mesh.setColorAt(0, color.setHex(0xffffff));
+    for (let slot = 0; slot < count; slot += 1) writeSlot(mesh, slot, local, tinted);
+    mesh.count = count;
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    group.add(mesh);
+    return mesh;
+  };
+
+  /**
+   * Writes one slot into one mesh.
+   * @param {InstancedMesh} mesh Mesh.
+   * @param {number} slot Slot.
+   * @param {Matrix4 | null} local Part placement, or null.
+   * @param {boolean} tinted Whether to write the tint.
+   */
+  function writeSlot(mesh, slot, local, tinted) {
+    m.fromArray(placements, slot * 16);
+    mesh.setMatrixAt(slot, local ? out.multiplyMatrices(m, local) : m);
+    if (tinted) mesh.setColorAt(slot, color.fromArray(tints, slot * 3));
+  }
+
+  /**
+   * Sets the meshes' drawn count and marks only the changed slots for upload: the renderer then
+   * sends that range instead of the whole pool (it clears the ranges after each upload).
+   * @param {number[]} slots Slots changed.
+   */
+  const touch = (slots) => {
+    if (slots.length === 0) return;
+    const lo = Math.min(...slots);
+    const n = Math.max(...slots) - lo + 1;
+    for (const l of layers) {
+      l.mesh.count = count;
+      l.mesh.instanceMatrix.addUpdateRange(lo * 16, n * 16);
+      l.mesh.instanceMatrix.needsUpdate = true;
+      if (l.mesh.instanceColor) {
+        l.mesh.instanceColor.addUpdateRange(lo * 3, n * 3);
+        l.mesh.instanceColor.needsUpdate = true;
+      }
+    }
+  };
+
+  /**
+   * Reallocates every mesh with at least `needed` slots.
+   * @param {number} needed Slots needed.
+   */
+  const grow = (needed) => {
+    const next = Math.max(needed, cap * 2);
+    const p = new Float32Array(next * 16);
+    p.set(placements);
+    const t = new Float32Array(next * 3);
+    t.set(tints);
+    placements = p;
+    tints = t;
+    cap = next;
+    layers = layers.map((l) => {
+      group.remove(l.mesh);
+      l.mesh.dispose();
+      return { ...l, mesh: makeMesh(l.geometry, l.material, l.local, l.tinted) };
+    });
+  };
+
+  layers.push({ geometry: primitive, material, local: null, tinted: true, mesh: makeMesh(primitive, material, null, true) });
+
+  if (model) {
+    loadModel(model.path)
+      .then((gltf) => {
+        if (disposed) return;
+        const parts = modelParts(gltf, key, model).map((part) => {
+          const mat = Array.isArray(part.material) ? part.material.map(copies.drawn) : copies.drawn(part.material);
+          return { geometry: part.geometry, material: mat, local: part.local, tinted: false, mesh: makeMesh(part.geometry, mat, part.local, false) };
+        });
+        for (const l of layers) {
+          group.remove(l.mesh);
+          l.mesh.dispose();
+        }
+        primitive.dispose();
+        layers = parts;
+      })
+      .catch((err) => {
+        console.error(`Prop model ${key}: ${err instanceof Error ? err.message : String(err)}`);
+      });
+  }
+
+  return {
+    alloc(instances) {
+      if (disposed) throw new Error('Prop pool used after dispose');
+      /** @type {number[]} */
+      const slots = [];
+      const fresh = Math.max(0, instances.length - freeSlots.length);
+      if (count + fresh > cap) grow(count + fresh);
+      for (const inst of instances) {
+        const slot = freeSlots.pop() ?? count++;
+        placementMatrix(inst, m).toArray(placements, slot * 16);
+        color.setHex(inst.tint).toArray(tints, slot * 3);
+        for (const l of layers) writeSlot(l.mesh, slot, l.local, l.tinted);
+        slots.push(slot);
+      }
+      touch(slots);
+      return slots;
+    },
+    free(slots) {
+      if (disposed) return;
+      for (const slot of slots) {
+        if (!(slot >= 0 && slot < count) || freeSlots.includes(slot)) throw new RangeError(`Prop slot ${slot} is not in use`);
+        ZERO_MATRIX.toArray(placements, slot * 16);
+        for (const l of layers) l.mesh.setMatrixAt(slot, ZERO_MATRIX);
+        freeSlots.push(slot);
+      }
+      touch(slots);
+    },
+    meshes: () => layers.map((l) => l.mesh),
+    stats: () => ({ capacity: cap, live: count - freeSlots.length, free: freeSlots.length }),
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const l of layers) {
+        group.remove(l.mesh);
+        l.mesh.dispose();
+      }
+      layers = [];
+      primitive.dispose();
+      copies.dispose();
     },
   };
 }

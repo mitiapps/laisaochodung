@@ -44,8 +44,15 @@ rules JSON (rules + clauses + collisionPolicy) ─► scorer
   the home page share. `src/main.js` builds it over the `localStorage` store
   (`src/ui/lib/camera-mode-store.js`) and passes it in, so the control holds no storage code, and
   hands each run's renderer the mode before its first frame; `setCameraMode` redraws the last
-  frame so a switch shows while paused. It never reaches a frame, the scorer, the HUD state or the
-  replay.
+  frame so a switch shows while paused. Free-look (hold C with the mouse, or drag empty HUD space)
+  goes through the same control: `src/game/free-look.js` turns the C hold, which the input mixer
+  reports through `onLook`, and the mouse into pixel moves, the HUD's `dragLook` action
+  (`src/ui/hud/drag-look.js`) does the same for a drag, and the control forwards them to the
+  optional `Renderer.look` as angles. The rig adds the offset after the chase smoothing (an orbit
+  in chase, a head turn in cockpit) and eases it back on release; at zero offset the camera is
+  placed exactly as without it. While no frame is rendered (paused), the renderer redraws the last
+  frame itself for a look change. Neither the mode nor the look offset ever reaches a frame, the
+  input, the scorer, the HUD state or the replay.
 - **Run modes.** `StartOptions.mode` (`RunMode`, `src/contracts/hud.js`) is `scored` (Chấm
   điểm, the default) or `free` (Lái tự do), fixed for a run and carried in the play hash
   (`mode=free`; any other value means scored). A free run is a run option, not a map change:
@@ -59,7 +66,22 @@ rules JSON (rules + clauses + collisionPolicy) ─► scorer
   box, resets to the nearest lane centreline point instead of a checkpoint, slid along the lane
   (or onto the next nearest lane, else the route start) until the ego clears every obstacle and
   scripted actor. Dev builds take replay
-  checkpoints in every free run, so an endless run never keeps every frame.
+  checkpoints in every free run, so a free run, which has no time limit, never keeps every frame.
+- **Endless map.** A map of `kind: 'endless'` is the one map that is not read-only: one
+  `GameMap` window of 5 × 5 chunks cut from prebuilt tiles, changed in place as the ego moves
+  (`src/world/endless/`, [maps.md](maps.md#endless-map)), free mode only, with no scripted actors,
+  shipped without traffic (`endless`) and with it (`endless-traffic`). Callers update the map-query index (`setMapIndexParts`, one index per chunk)
+  after each change. It has no
+  edge, so free mode never resets an ego for leaving the lanes' bounding box there, and the sim
+  builds no kerb on a chunk border. Its ids `endless` and `endless-traffic` are reserved: `loadMap`
+  builds them from the tiles (with the traffic parameters for `endless-traffic`), the session
+  forces free mode (and no traffic on `endless`), and a streamer (`src/game/endless.js`)
+  applies at most one window change per animation frame, before that frame's first sim step, to the map, the map-query index, the sim
+  (`Sim.applyChunks`: per-chunk ground and colliders from a pool, then the traffic onto the new
+  window) and the renderer (`Renderer.applyChunks`: a
+  chunk manager with shared materials, pooled props and chunk groups, building chunks in steps
+  under a few-ms budget per frame, so one chunk lands over several frames). The scorer reads the same map object. Dev builds skip the replay check on it, since no
+  fixed map replays a moving window.
 - **Junction data.** A signal's `pos` is its near-side post; far-side heads are
   `Signal.repeaters` (`SignalHead`: a post or a mast arm) of the same signal, so frames, stop lines
   and crosswalks stay keyed by one signal id. `GameMap.laneArrows` carries the painted turn arrows
@@ -72,8 +94,8 @@ rules JSON (rules + clauses + collisionPolicy) ─► scorer
 
 ## Traffic
 
-NPC traffic runs on maps with a `traffic` block ([maps.md](maps.md#traffic)), in every release
-run with a fresh random run seed. `createSim` defaults to traffic off, so tests opt in with
+NPC traffic runs on maps with a `traffic` block ([maps.md](maps.md#traffic)), the endless map
+`endless-traffic` included, in every release run with a fresh random run seed. `createSim` defaults to traffic off, so tests opt in with
 `{traffic: 'map', runSeed, params}`.
 
 - **Traffic module (`src/world/traffic/`).** Seeded agents on the map's lane graph (lanes,
@@ -87,12 +109,27 @@ run with a fresh random run seed. `createSim` defaults to traffic off, so tests 
   contacts. Violations (red-light runs, early starts, yellow gambles, speeding, tailgating,
   unsafe lane changes, failing to yield) are drawn per driver and latched on the pose as flags for
   `crashCauseWindowS`. The header of `src/world/traffic/index.js` gives the full step order.
+- **Sliding window.** On the endless window map the map changes under the traffic. Between two
+  steps, after `applyToWindowMap`, `rebaseTraffic(state, map)` (called by `sim.applyChunks`, so it
+  lands before the next `world.step`) rebuilds the lane graph of the new window and moves every
+  agent onto it by lane and connector id. Agents on lanes that left the window despawn (`window`);
+  those lanes are two chunk rings behind, so agents there have usually despawned behind the ego
+  already. A lane that was a window-edge sink and gained a seam join gets a next edge chosen. Sources
+  keep their streams by lane id, new ones draw a first emission, and the grid, ring stations and
+  step scratch are rebuilt. The mirror parks the bodies of removed agents at its next update, as
+  for any agent gone from the poses. A step on a map whose roads no longer match the graph throws.
+  A warm rebase takes about 4 ms on the 5 × 5 window (median over a 5 km drive, one chunk per
+  step; the first few take up to about 15 ms), and a recentre is about five of them, one per
+  animation frame in the game. Determinism holds for a fixed seed and input sequence. Wrecks, NPC incidents and the fault
+  table work there as on any map; the cap (`maxAgents`) stays the same as the window moves, so the
+  renderer's actor pool, sized once at the start, holds every agent.
 - **Parameters.** Driver and vehicle parameters live once in `data/traffic/params.yaml`, every
   number with a `paramBasis`; `npm run build:traffic` (`scripts/traffic/build.js`) checks and
   compiles them to `src/generated/traffic-params.json` (`TrafficParams`,
   `src/contracts/traffic.js`), adding the TT 38 default limits from
   `data/legal/speed-defaults.yaml` as `speedDefaults` ([maps.md](maps.md) lists the groups). Per-map values (density, sources, sinks, mix, `maxAgents`) are in
-  the map.
+  the map; the endless window map derives its own from the `endless` group, with seam joins
+  between chunks ([maps.md](maps.md#endless-map)).
 - **Scripted violations.** A scripted actor's pose carries the `violations` its map actor declares,
   while the actor is active, plus `wrong-way` for a car against its lane. The fault table reads them
   as it reads a traffic agent's latched flags, and nothing else acts on them.
@@ -109,7 +146,8 @@ run with a fresh random run seed. `createSim` defaults to traffic off, so tests 
   slide until it stops. A wreck no longer raises `red-light` or `no-yield`: the latch carries
   them for `LATCH_S` (`src/world/traffic/violations.js`). The wreck leaves `wreckClearS` after
   the contact, or earlier once it is more than `wreckClearDistM` from the player and not ahead of
-  it, out of view in both cameras (both in `data/traffic/params.yaml`). With traffic running, each
+  it, out of view in both cameras unless free-look turns the view back (both in
+  `data/traffic/params.yaml`). With traffic running, each
   `collision` event carries the striker, whether the other party came from behind, its latched
   violations and its model.
 - **NPC incidents.** Contacts between agents make wrecks and a `TrafficIncident`
@@ -146,7 +184,7 @@ Defined in `src/contracts/units.js` and the typedef comments:
 | --- | --- | --- |
 | `src/contracts/` | JSDoc typedefs, constants, `assertFrame`, `assertMap` | yes |
 | `src/geometry/` | Ground-plane geometry: polygons, segments, polylines, footprints | yes |
-| `src/world/` | Light cycles, scripted actors, traffic, route progress, clock | yes |
+| `src/world/` | Light cycles, scripted actors, traffic, route progress, clock, endless-map chunks | yes |
 | `src/testing/` | Kinematic frame builder for tests | yes |
 | `src/rules/`, `src/scoring/`, `src/map-query/` | Rule validation, scorer, map lookups | yes |
 | `src/physics/`, `src/sim/` | Rapier vehicle and the headless sim | no |

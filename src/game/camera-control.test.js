@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CAMERA_MODE_STORAGE_KEY, readCameraMode, writeCameraMode } from '../ui/lib/camera-mode-store.js';
-import { createCameraControl } from './camera-control.js';
+import { LOOK_RAD_PER_PX, createCameraControl } from './camera-control.js';
 
 /**
  * In-memory storage.
@@ -91,5 +91,45 @@ describe('createCameraControl', () => {
     // One warning per control, not one per toggle.
     expect(warn).toHaveBeenCalledOnce();
     warn.mockRestore();
+  });
+});
+
+describe('camera control free-look', () => {
+  it('forwards pixel movements to the attached renderer as angles: right turns the view right, down tilts it down', () => {
+    const camera = createCameraControl({ store: storeOf(memory()) });
+    const renderer = { setCameraMode: vi.fn(), look: vi.fn() };
+    camera.look({ dx: 10, held: true }, 'key');
+    camera.attach(renderer);
+    camera.look({ dx: 10, dy: -4, held: true }, 'key');
+    expect(renderer.look).toHaveBeenLastCalledWith({ dyaw: -10 * LOOK_RAD_PER_PX, dpitch: -4 * LOOK_RAD_PER_PX, held: true });
+    camera.look({ held: false }, 'key');
+    expect(renderer.look).toHaveBeenLastCalledWith(expect.objectContaining({ held: false }));
+    expect(renderer.look).toHaveBeenCalledTimes(2);
+    // Free-look is not a stored choice and never touches the mode.
+    expect(camera.mode()).toBe('chase');
+    expect(renderer.setCameraMode).toHaveBeenCalledTimes(1);
+  });
+
+  it('stays held while any source holds, and a drag does not turn the view while the key holds', () => {
+    const camera = createCameraControl({ store: storeOf(memory()) });
+    const look = vi.fn();
+    camera.attach({ look });
+    camera.look({ held: true }, 'key');
+    camera.look({ dx: 20, held: true }, 'drag');
+    expect(look).toHaveBeenLastCalledWith({ dyaw: 0, dpitch: 0, held: true });
+    camera.look({ held: false }, 'drag');
+    expect(look).toHaveBeenLastCalledWith({ dyaw: 0, dpitch: 0, held: true });
+    camera.look({ held: false }, 'key');
+    expect(look).toHaveBeenLastCalledWith(expect.objectContaining({ held: false }));
+    camera.look({ dx: 20, held: true }, 'drag');
+    expect(look).toHaveBeenLastCalledWith({ dyaw: -20 * LOOK_RAD_PER_PX, dpitch: 0, held: true });
+  });
+
+  it('accepts a renderer without free-look and rejects a bad source or movement', () => {
+    const camera = createCameraControl({ store: storeOf(memory()) });
+    camera.attach({ setCameraMode: vi.fn() });
+    expect(() => camera.look({ dx: 1, held: true }, 'drag')).not.toThrow();
+    expect(() => camera.look({ held: true }, /** @type {never} */ ('gamepad'))).toThrow(RangeError);
+    expect(() => camera.look({ dx: Number.NaN, held: true }, 'key')).toThrow(RangeError);
   });
 });

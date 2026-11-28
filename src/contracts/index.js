@@ -23,6 +23,7 @@ export {
 } from './telemetry.js';
 export {
   MAP_SCHEMA_VERSION,
+  MAP_KINDS,
   MAP_COLLECTIONS,
   OPTIONAL_MAP_COLLECTIONS,
   ZONE_TYPES,

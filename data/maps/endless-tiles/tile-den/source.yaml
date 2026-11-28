@@ -1,0 +1,41 @@
+# Endless-map tile: a signalled crossroads. A tile is a 200 m square centred on its junction, with
+# one arm reaching each edge midpoint; every tile shares the same edge cross-section (one lane each
+# way, 3 m pavements, dashed centre line), so any tile fits next to any other at any 90° rotation.
+# Tiles are compiled to public/maps/endless/ and are not playable maps of their own.
+# The R.420 below only satisfies the map build (every map derives its built-up zone from one); the
+# tile build drops it, since the endless city never leaves the built-up area. Every tile has one.
+# Coordinates in metres: +x east, +z south. See tutorial-01 for the source format.
+kind: tutorial
+name: { vi: "Ô ngã tư có đèn" }
+environment: { startClockMin: 600, weather: clear, surfaceGrip: 1 }
+timeLimitS: 600
+
+nodes:
+  j: [0, 0]
+  w: [-100, 0]
+  e: [100, 0]
+  n: [0, -100]
+  s: [0, 100]
+
+# Every arm runs from its edge towards the junction, so `forward` traffic drives in.
+ways:
+  - { id: tay, nodes: [w, j] }
+  - { id: dong, nodes: [e, j] }
+  - { id: bac, nodes: [n, j] }
+  - { id: nam, nodes: [s, j] }
+
+junctions:
+  - { node: j, signals: true }
+
+signs:
+  - { id: s-r420, code: R.420, at: { way: tay, s: 20 } }
+
+props:
+  - { id: pr-cay-1, kind: tree, way: tay, side: right, s: 40 }
+  - { id: pr-xe-1, kind: parked-motorbikes, way: dong, side: right, s: 45 }
+  - { id: pr-hang-1, kind: stall, way: bac, side: right, s: 50 }
+
+route:
+  start: { way: tay, s: 15, lane: 0 }
+  checkpoints: []
+  finish: { way: dong, s: 30, dir: backward }

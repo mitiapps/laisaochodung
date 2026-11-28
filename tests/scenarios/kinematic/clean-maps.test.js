@@ -4,8 +4,10 @@ import { describe, expect, it } from 'vitest';
 import { ROOT } from '../../../scripts/rules/lib/test-support.js';
 import { gatesOf, laneLineCrossings, loadShippedMap, planDrive, runPlan, vehicleOf } from './drive.js';
 
-/** Ids of every shipped map, from the generated index. */
-const MAP_IDS = JSON.parse(readFileSync(path.join(ROOT, 'public', 'maps', 'index.json'), 'utf8')).map((m) => m.id);
+/** Ids of every shipped map file, from the generated index: the endless entry has no map file. */
+const MAP_IDS = JSON.parse(readFileSync(path.join(ROOT, 'public', 'maps', 'index.json'), 'utf8'))
+  .filter((m) => m.kind !== 'endless')
+  .map((m) => m.id);
 const VEHICLES = /** @type {const} */ (['car-sedan', 'scooter']);
 
 describe('clean kinematic runs of every shipped map', () => {

@@ -27,6 +27,12 @@
  * With `traffic: 'off'` (the default) or a map without a traffic block, no mirror pool exists and
  * collision events carry no attribution fields, so frames are those of a sim without traffic.
  *
+ * On the endless map (`map.kind === 'endless'`) the static colliders, a ground box included, are
+ * built per loaded chunk of the window map and follow it through `applyChunks`
+ * (`chunk-colliders.js`), and traffic, when it runs, is moved onto each new window there too
+ * (`rebaseTraffic`); the edge reset never fires there, and a free-run reset looks only at the
+ * lanes of the loaded window.
+ *
  * `ego.pos.y` is the body height above its settled ride height: about 0 at rest, the suspension
  * movement otherwise, matching the frame builder's 0 on flat ground.
  */
@@ -37,13 +43,15 @@ import { assertMap } from '../contracts/assert-map.js';
 import { footprint } from '../geometry/index.js';
 import { checkTrafficParams } from '../contracts/traffic.js';
 import { clockAt, createRouteState, stepRoute, trafficLightStates } from '../world/index.js';
-import { createWorld, stepWorld } from '../world/traffic/index.js';
+import { createWorld, rebaseTraffic, stepWorld } from '../world/traffic/index.js';
 import { createVehicle } from '../physics/vehicle.js';
 import { vehicleTuning } from '../physics/vehicles/index.js';
 import { cancelIndicators, createElectrics, stepElectrics } from './electrics.js';
 import { createSignalCancel, stepSignalCancel } from './signal-cancel.js';
 import { buildWorldColliders, drainCollisions, holdContacts } from './world-colliders.js';
 import { createActorBodies } from './actors.js';
+import { createChunkColliders } from './chunk-colliders.js';
+import { loadedChunks } from '../world/endless/index.js';
 import { createTrafficMirror } from './traffic-mirror.js';
 import { MAP_EDGE_RESET_M, distanceOutside, laneBounds, nearestLanePose } from './free-run.js';
 
@@ -57,6 +65,24 @@ import { MAP_EDGE_RESET_M, distanceOutside, laneBounds, nearestLanePose } from '
 /** @typedef {import('../contracts/modules.js').SimOptions} SimOptions */
 /** @typedef {import('../contracts/controls.js').ControlAssists} ControlAssists */
 /** @typedef {import('../contracts/traffic.js').TrafficParams} TrafficParams */
+
+/**
+ * Endless-map calls of the sim: `applyChunks`, optional in `Sim` (`src/contracts/modules.js`),
+ * always present here, and the `colliderCounts` diagnostic.
+ * @typedef {object} EndlessSimCalls
+ * @property {(added: import('../world/endless/chunk.js').EndlessChunk[], removed: string[]) => void} applyChunks
+ *   On an endless map, mirror a window change into the physics: park the static colliders of the
+ *   removed chunk keys (forgetting their contact episodes), then build those of the added chunks,
+ *   reusing parked colliders. With traffic running, the traffic then moves onto the new window
+ *   (`rebaseTraffic`): agents on unloaded lanes despawn, and the mirror parks their bodies at its
+ *   next update, as for any agent gone from the poses. Call it between steps, after
+ *   `applyToWindowMap` and the map-query update changed the map the sim was created with, so both
+ *   land before the next `world.step`. Throws on any other map.
+ * @property {() => {active: number, pooled: number, chunks: number} | null} colliderCounts Enabled and
+ *   parked chunk colliders and loaded chunks; null on other maps.
+ */
+
+/** @typedef {Sim & EndlessSimCalls} EndlessSim */
 
 /** Physics steps run at creation and after each reset so the ego rests on its suspension. */
 export const SETTLE_STEPS = 30;
@@ -157,7 +183,7 @@ export function parseRoute(raw) {
  * @param {GameMap} map Map.
  * @param {VehicleInfo} vehicleInfo Vehicle.
  * @param {SimOptions} [options] Traffic, assist and route options.
- * @returns {Sim} Simulation.
+ * @returns {EndlessSim} Simulation.
  */
 export function createSim(rapier, map, vehicleInfo, options = {}) {
   const R = /** @type {Rapier} */ (rapier);
@@ -177,7 +203,9 @@ export function createSim(rapier, map, vehicleInfo, options = {}) {
   const trafficOpts = parseTraffic(options, map);
   const routeMode = parseRoute(options.route);
   const routeOff = routeMode === 'off';
-  const bounds = routeOff ? laneBounds(map) : null;
+  const endless = map.kind === 'endless';
+  // The endless map has no edge: its window follows the ego, so free mode never resets there.
+  const bounds = routeOff && !endless ? laneBounds(map) : null;
   const params = trafficOpts.params;
   if (options.now !== undefined && typeof options.now !== 'function') throw new TypeError('options.now must be a function');
   const now = options.now ?? null;
@@ -188,7 +216,20 @@ export function createSim(rapier, map, vehicleInfo, options = {}) {
   const world = new R.World({ x: 0, y: -9.81, z: 0 });
   world.timestep = DT;
   const queue = new R.EventQueue(true);
-  const tags = buildWorldColliders(R, world, map);
+  /** @type {import('./chunk-colliders.js').ChunkColliders | null} */
+  let chunkColliders = null;
+  /** @type {Map<number, import('./world-colliders.js').BodyTag>} */
+  let tags;
+  if (endless) {
+    // Built per chunk, so each loaded chunk's colliders can be parked again when it unloads.
+    const chunks = loadedChunks(map);
+    if (chunks.length === 0) throw new Error('createSim needs an endless window map with loaded chunks (createWindowMap)');
+    tags = new Map();
+    chunkColliders = createChunkColliders(R, world, tags);
+    for (const chunk of chunks) chunkColliders.add(chunk);
+  } else {
+    tags = buildWorldColliders(R, world, map);
+  }
   const actorBodies = createActorBodies(R, world, map, tags);
   const { start } = map.route;
   const vehicle = createVehicle(R, world, tuning, map.environment.surfaceGrip, start.pos, start.heading, {
@@ -368,6 +409,19 @@ export function createSim(rapier, map, vehicleInfo, options = {}) {
 
     trafficMs() {
       return trafficMs;
+    },
+
+    applyChunks(added, removed) {
+      if (disposed) throw new Error('Sim already disposed');
+      if (chunkColliders === null) throw new Error('applyChunks needs an endless map');
+      // Removals first, so the parked colliders serve the chunks added in the same call.
+      for (const key of removed) chunkColliders.remove(key, contacts);
+      for (const chunk of added) chunkColliders.add(chunk);
+      if (worldState.traffic !== null && (added.length > 0 || removed.length > 0)) rebaseTraffic(worldState.traffic, map);
+    },
+
+    colliderCounts() {
+      return chunkColliders === null ? null : chunkColliders.counts();
     },
 
     dispose() {

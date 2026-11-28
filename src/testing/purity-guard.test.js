@@ -95,6 +95,13 @@ describe('purity guard', () => {
     expect(await ruleIds('src/world/traffic/probe.js', 'export const a = Math.random();\n')).toContain(
       'no-restricted-properties',
     );
+    // Every nested directory follows the same direction, not only traffic.
+    expect(
+      await ruleIds('src/world/endless/probe.js', "import * as r from '../random.js';\nimport * as c from '../../contracts/index.js';\nexport const a = [r, c];\n"),
+    ).toEqual([]);
+    expect(await ruleIds('src/world/endless/probe.js', "import * as x from '../../map-query/index.js';\nexport const a = x;\n")).toContain(
+      'no-restricted-imports',
+    );
   });
 
   it('exempts colocated benches', async () => {

@@ -1,7 +1,7 @@
 import { Mesh, PerspectiveCamera, Raycaster, Vector2, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { buildCockpit } from './cockpit.js';
-import { CHASE_FOV_DEG, COCKPIT_RIG, chaseTarget, cockpitTarget, createCameraRig } from './scene.js';
+import { CHASE_FOV_DEG, CHASE_LOOK_ELEV, COCKPIT_LOOK_YAW_MAX, COCKPIT_RIG, LOOK_RETURN_S, chaseTarget, cockpitTarget, createCameraRig } from './scene.js';
 
 /**
  * Framing of the two cameras, checked by projecting points of the drawn vehicles through the
@@ -184,5 +184,142 @@ describe('createCameraRig', () => {
     rig.setMode('chase');
     rig.follow(POSE, 0, 0, true, [0, 0.1, 0]);
     expect(rig.camera.position.y).toBeCloseTo(chaseTarget(POSE, 'car').eye[1] + 0.1, 6);
+  });
+});
+
+describe('free-look', () => {
+  /**
+   * A drive: the pose moves and turns, so the chase smoothing is busy throughout.
+   * @param {number} i Frame index.
+   * @returns {{x: number, y: number, z: number, heading: number}} Pose.
+   */
+  const poseAt = (i) => ({ x: i * 0.25, y: 0.1 * Math.sin(i / 7), z: 0.02 * i, heading: 0.01 * i });
+  const SHAKE = /** @type {[number, number, number]} */ ([0.01, -0.02, 0.005]);
+
+  /**
+   * @param {ReturnType<typeof createCameraRig>} rig Rig.
+   * @returns {number[]} Position and quaternion of its camera.
+   */
+  const placement = (rig) => [...rig.camera.position.toArray(), ...rig.camera.quaternion.toArray()];
+
+  /**
+   * @param {ReturnType<typeof createCameraRig>} rig Rig.
+   * @returns {Vector3} Its camera's view direction.
+   */
+  const forward = (rig) => rig.camera.getWorldDirection(new Vector3());
+
+  for (const mode of /** @type {const} */ (['chase', 'cockpit'])) {
+    it(`places the ${mode} camera exactly as without free-look at zero offset, and after the ease back`, () => {
+      const plain = createCameraRig(ASPECT, 'motorbike');
+      const looked = createCameraRig(ASPECT, 'motorbike');
+      plain.setMode(mode);
+      looked.setMode(mode);
+      // A look that sums to exactly zero changes nothing.
+      looked.look({ dyaw: 0.5, dpitch: 0.25, held: true });
+      looked.look({ dyaw: -0.5, dpitch: -0.25, held: true });
+      for (let i = 0; i < 5; i += 1) {
+        plain.follow(poseAt(i), 0.2, 1 / 60, i === 0, SHAKE);
+        looked.follow(poseAt(i), 0.2, 1 / 60, i === 0, SHAKE);
+        expect(placement(looked)).toEqual(placement(plain));
+      }
+      // Look away while driving, release, and the camera ends exactly where it would have been.
+      looked.look({ dyaw: 1.2, dpitch: 0.3, held: true });
+      for (let i = 5; i < 200; i += 1) {
+        if (i === 40) looked.look({ held: false });
+        plain.follow(poseAt(i), 0.2, 1 / 60, false, SHAKE);
+        looked.follow(poseAt(i), 0.2, 1 / 60, false, SHAKE);
+        if (i === 30) expect(placement(looked)).not.toEqual(placement(plain));
+      }
+      expect(looked.lookOffset()).toEqual({ yaw: 0, pitch: 0, held: false });
+      expect(placement(looked)).toEqual(placement(plain));
+    });
+  }
+
+  it('orbits the chase camera rigidly round the vehicle: + yaw turns the view left, a half turn looks back from the front', () => {
+    const plain = createCameraRig(ASPECT, 'car');
+    const rig = createCameraRig(ASPECT, 'car');
+    plain.follow(POSE, 0, 0, true, [0, 0, 0]);
+    rig.look({ dyaw: Math.PI / 2, held: true });
+    rig.follow(POSE, 0, 0, true, [0, 0, 0]);
+    expect(rig.camera.position.length()).toBeCloseTo(plain.camera.position.length(), 9);
+    expect(rig.camera.position.y).toBeCloseTo(plain.camera.position.y, 9);
+    const turned = forward(plain).applyAxisAngle(new Vector3(0, 1, 0), Math.PI / 2);
+    expect(forward(rig).distanceTo(turned)).toBeLessThan(1e-9);
+    // The forward view of heading 0 is +X, so a left turn of the view looks towards −Z.
+    expect(forward(rig).z).toBeLessThan(-0.5);
+    rig.look({ dyaw: Math.PI / 2, held: true });
+    rig.follow(POSE, 0, 0, true, [0, 0, 0]);
+    expect(rig.camera.position.x).toBeGreaterThan(0);
+    expect(forward(rig).x).toBeLessThan(-0.5);
+    // Yaw wraps a full circle.
+    rig.look({ dyaw: 1, held: true });
+    expect(rig.lookOffset().yaw).toBeCloseTo(Math.PI + 1 - 2 * Math.PI, 12);
+  });
+
+  it('clamps the chase pitch so the camera stays above the vehicle and never under the ground', () => {
+    const rig = createCameraRig(ASPECT, 'car');
+    const elevation = () => Math.atan2(rig.camera.position.y, Math.hypot(rig.camera.position.x, rig.camera.position.z));
+    rig.look({ dpitch: 10, held: true });
+    rig.follow(POSE, 0, 0, true, [0, 0, 0]);
+    expect(elevation()).toBeCloseTo(CHASE_LOOK_ELEV.max, 9);
+    const atTop = rig.lookOffset().pitch;
+    rig.look({ dpitch: 10, held: true });
+    expect(rig.lookOffset().pitch).toBe(atTop);
+    rig.look({ dpitch: -20, held: true });
+    for (const yaw of [0, 1, 2.5, -2]) {
+      rig.look({ dyaw: yaw, held: true });
+      rig.follow(POSE, 0, 0, true, [0, 0, 0]);
+      expect(elevation()).toBeCloseTo(CHASE_LOOK_ELEV.min, 9);
+      expect(rig.camera.position.y).toBeGreaterThan(0.5);
+    }
+    // + pitch raises the camera and tilts the view down.
+    const low = forward(rig).y;
+    rig.look({ dpitch: 0.5, held: true });
+    rig.follow(POSE, 0, 0, true, [0, 0, 0]);
+    expect(forward(rig).y).toBeLessThan(low);
+  });
+
+  it('holds the offset while held and eases it back with the return time constant once released', () => {
+    const rig = createCameraRig(ASPECT, 'car');
+    rig.look({ dyaw: 1, dpitch: 0.2, held: true });
+    rig.follow(POSE, 0, 0.5, true, [0, 0, 0]);
+    expect(rig.lookOffset()).toEqual({ yaw: 1, pitch: 0.2, held: true });
+    rig.look({ held: false });
+    rig.follow(POSE, 0, LOOK_RETURN_S, false, [0, 0, 0]);
+    expect(rig.lookOffset().yaw).toBeCloseTo(Math.exp(-1), 9);
+    expect(rig.lookOffset().pitch).toBeCloseTo(0.2 * Math.exp(-1), 9);
+    for (let i = 0; i < 120; i += 1) rig.follow(POSE, 0, 1 / 60, false, [0, 0, 0]);
+    expect(rig.lookOffset()).toEqual({ yaw: 0, pitch: 0, held: false });
+  });
+
+  it('turns the cockpit head left by + yaw and down by + pitch, at most about 100° either way', () => {
+    const plain = createCameraRig(ASPECT, 'car');
+    const rig = createCameraRig(ASPECT, 'car');
+    plain.setMode('cockpit');
+    rig.setMode('cockpit');
+    plain.follow(POSE, 0, 0, true, [0, 0, 0]);
+    rig.look({ dyaw: 0.5, held: true });
+    rig.follow(POSE, 0, 0, true, [0, 0, 0]);
+    expect(rig.camera.position.toArray()).toEqual(plain.camera.position.toArray());
+    const flatAngle = (/** @type {Vector3} */ v) => Math.atan2(-v.z, v.x);
+    expect(flatAngle(forward(rig)) - flatAngle(forward(plain))).toBeCloseTo(0.5, 1);
+    rig.look({ dyaw: 10, held: true });
+    expect(rig.lookOffset().yaw).toBe(COCKPIT_LOOK_YAW_MAX);
+    rig.look({ dyaw: -20, held: true });
+    expect(rig.lookOffset().yaw).toBe(-COCKPIT_LOOK_YAW_MAX);
+    rig.look({ dyaw: COCKPIT_LOOK_YAW_MAX, dpitch: 0.3, held: true });
+    rig.follow(POSE, 0, 0, true, [0, 0, 0]);
+    expect(forward(rig).y).toBeLessThan(forward(plain).y - 0.2);
+  });
+
+  it('drops the offset on a mode switch and on reset, and rejects bad angles', () => {
+    const rig = createCameraRig(ASPECT, 'car');
+    rig.look({ dyaw: 1, dpitch: 0.1, held: true });
+    rig.setMode('cockpit');
+    expect(rig.lookOffset()).toEqual({ yaw: 0, pitch: 0, held: true });
+    rig.look({ dyaw: 1, held: true });
+    rig.resetLook();
+    expect(rig.lookOffset().yaw).toBe(0);
+    expect(() => rig.look({ dyaw: Number.NaN, held: true })).toThrow(RangeError);
   });
 });

@@ -5,7 +5,10 @@
  * Reads every `data/maps/<id>/source.yaml` (tutorial, or OSM with `raw.overpass.json` and
  * `overrides.yaml`), converts it, validates it with `assertMap` against the sign codes in
  * `data/signs/signs.yaml`, adds typed buildings and street props, and writes byte-stable JSON to `public/maps/<id>.json` plus
- * `public/maps/index.json` (`MapIndexEntry[]`). Exits non-zero on any error. Never fetches.
+ * `public/maps/index.json` (`MapIndexEntry[]`). The endless-map tiles in `data/maps/endless-tiles/`
+ * are built the same way into `public/maps/endless/<id>.json` with a `tiles.json` list and checked
+ * to fit together; the index lists the two endless maps (without and with traffic) as `endless`
+ * entries with no map file. Exits non-zero on any error. Never fetches.
  */
 
 import { existsSync } from 'node:fs';
@@ -36,6 +39,8 @@ import {
   roadSides,
 } from './lib/props.js';
 import { osmSpec, tutorialSpec } from './lib/source.js';
+import { clipWholeTileZones, dropBuiltUpStartSigns, tileSetProblems } from './lib/tiles.js';
+import { ENDLESS_MAP_ID, ENDLESS_TRAFFIC_MAP_ID, TILE_M } from '../../src/world/endless/index.js';
 import { parseTrafficSource, trafficConfig, trafficTimeLimit } from './lib/traffic.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -373,6 +378,74 @@ export async function buildAll(mapsDir, signCodes) {
   return { files, entries, notes };
 }
 
+/** Directory of the endless-map tile sources under `data/maps`. */
+export const TILES_DIR = 'endless-tiles';
+
+/** Display name of the endless map without traffic, in its map index entry and the tile list. */
+export const ENDLESS_NAME = Object.freeze({ vi: 'Phố vô tận (đường vắng)' });
+/** Display name of the endless map with traffic, in its map index entry and the tile list. */
+export const ENDLESS_TRAFFIC_NAME = Object.freeze({ vi: 'Phố vô tận (có xe cộ)' });
+
+/**
+ * The map index entries of the two endless maps, without and with traffic: no map file, no route
+ * length.
+ * @returns {MapIndexEntry[]} Entries.
+ */
+export function endlessIndexEntries() {
+  return [
+    { id: ENDLESS_MAP_ID, name: { ...ENDLESS_NAME }, kind: 'endless', lengthM: 0 },
+    { id: ENDLESS_TRAFFIC_MAP_ID, name: { ...ENDLESS_TRAFFIC_NAME }, kind: 'endless', lengthM: 0 },
+  ];
+}
+
+/**
+ * The endless tile list, `public/maps/endless/tiles.json`.
+ * @typedef {object} EndlessTileList
+ * @property {import('../../src/contracts/vehicle.js').LocalText} name Display name of the endless map
+ *   without traffic, the same as its map index entry.
+ * @property {import('../../src/contracts/vehicle.js').LocalText} trafficName Display name of the
+ *   endless map with traffic, the same as its map index entry.
+ * @property {number} tileM Tile side in metres.
+ * @property {string[]} tiles Tile ids, sorted; tile `<id>` is `public/maps/endless/<id>.json`.
+ */
+
+/**
+ * Builds every endless-map tile in a directory: each as a tutorial map, with its built-up and lit
+ * zones clipped to the tile square, then checked to fit any other tile at any quarter turn
+ * (`scripts/maps/lib/tiles.js`).
+ * @param {string} tilesDir Tile sources directory (`data/maps/endless-tiles`).
+ * @param {string[]} signCodes Allowed sign codes.
+ * @returns {Promise<{files: Map<string, string>, list: EndlessTileList, maps: GameMap[], notes: Map<string, string[]>}>}
+ *   JSON text per tile id, the tile list, the parsed tiles and the build notes per tile id.
+ */
+export async function buildTiles(tilesDir, signCodes) {
+  const ids = (await readdir(tilesDir, { withFileTypes: true }))
+    .filter((d) => d.isDirectory() && existsSync(path.join(tilesDir, d.name, 'source.yaml')))
+    .map((d) => d.name)
+    .sort();
+  if (ids.length === 0) throw new Error(`no endless tiles under ${tilesDir}`);
+  /** @type {Map<string, string>} */
+  const files = new Map();
+  /** @type {Map<string, string[]>} */
+  const notes = new Map();
+  /** @type {GameMap[]} */
+  const maps = [];
+  for (const id of ids) {
+    const built = await buildOne(tilesDir, id, signCodes);
+    clipWholeTileZones(built.map, TILE_M / 2);
+    dropBuiltUpStartSigns(built.map);
+    const json = serializeMap(built.map);
+    const map = /** @type {GameMap} */ (JSON.parse(json));
+    assertMap(map, { signCodes });
+    files.set(id, json);
+    notes.set(id, built.notes);
+    maps.push(map);
+  }
+  const problems = tileSetProblems(maps, TILE_M / 2);
+  if (problems.length > 0) throw new Error(`endless tiles do not fit together:\n  ${problems.join('\n  ')}`);
+  return { files, list: { name: { ...ENDLESS_NAME }, trafficName: { ...ENDLESS_TRAFFIC_NAME }, tileM: TILE_M, tiles: ids }, maps, notes };
+}
+
 /**
  * Serialised map index.
  * @param {MapIndexEntry[]} entries Entries.
@@ -389,13 +462,23 @@ export function serializeIndex(entries) {
 async function main() {
   const signCodes = await loadSignCodes(ROOT);
   const { files, entries, notes } = await buildAll(path.join(ROOT, 'data/maps'), signCodes);
+  // Built first, so a tile set that does not fit fails the build before the index lists the map.
+  const tiles = await buildTiles(path.join(ROOT, 'data/maps', TILES_DIR), signCodes);
   const out = path.join(ROOT, 'public/maps');
   await mkdir(out, { recursive: true });
   for (const [id, json] of files) await writeFile(path.join(out, `${id}.json`), json);
-  await writeFile(path.join(out, 'index.json'), serializeIndex(entries));
+  await writeFile(path.join(out, 'index.json'), serializeIndex([...entries, ...endlessIndexEntries()]));
   for (const e of entries) {
     console.log(`built ${e.id} (${e.kind}, ${e.lengthM} m)`);
     for (const n of notes.get(e.id) ?? []) console.log(`  ${e.id}: ${n}`);
+  }
+  const tilesOut = path.join(out, 'endless');
+  await mkdir(tilesOut, { recursive: true });
+  for (const [id, json] of tiles.files) await writeFile(path.join(tilesOut, `${id}.json`), json);
+  await writeFile(path.join(tilesOut, 'tiles.json'), `${JSON.stringify(canonical(tiles.list), null, 2)}\n`);
+  for (const id of tiles.list.tiles) {
+    console.log(`built endless tile ${id}`);
+    for (const n of tiles.notes.get(id) ?? []) console.log(`  ${id}: ${n}`);
   }
 }
 

@@ -69,6 +69,7 @@ const SPAWN_SPEED_SHARE = 0.9;
 
 /**
  * @typedef {object} SourceRuntime
+ * @property {string} laneId Lane id.
  * @property {number} edge Lane edge.
  * @property {number} intervalS Mean interval, seconds.
  * @property {number} nextT Time of the pending emission.
@@ -113,25 +114,56 @@ function drawModel(st, rng) {
 }
 
 /**
- * Spawner state for a traffic state; draws each source's first emission.
+ * Fastest spawn speed on an edge over the map mix, as a function of the edge.
  * @param {TrafficState} st State.
- * @param {number} t0 Time of the first step.
- * @returns {SpawnerState} Spawner.
+ * @returns {(edge: import('./lane-graph.js').Edge) => number} Speed, m/s.
  */
-export function createSpawner(st, t0) {
+function vMaxOfMix(st) {
+  const rows = [...new Set(st.mixModel)].map((m) => modelRows(st.params, st.modelKeys[m]));
+  return (edge) => rows.reduce((v, { model, cls }) => Math.max(v, SPAWN_SPEED_SHARE * edgeBaseSpeed(edge, cls, model.kind)), 0);
+}
+
+/**
+ * Stream of the source at `index` in `map.traffic.sources`. On the endless window map the source
+ * list follows the window, so its streams are keyed by lane id instead of list position: a source
+ * keeps its stream however the list around it changes.
+ * @param {TrafficState} st State.
+ * @param {number} index Source index.
+ * @param {string} laneId Its lane.
+ * @returns {RandomStream} Stream.
+ */
+function sourceStream(st, index, laneId) {
+  return st.map.kind === 'endless' ? streamFor(st.seed, `${st.map.id}/source/${laneId}`, SOURCE_STREAM_BASE) : streamFor(st.seed, st.map.id, SOURCE_STREAM_BASE + index);
+}
+
+/**
+ * A source's runtime with its first emission drawn.
+ * @param {TrafficState} st State.
+ * @param {{laneId: string, ratePerH: number}} src Source (a `TrafficConfig.sources` entry).
+ * @param {number} index Source index.
+ * @param {number} t0 Time of the first step it runs in.
+ * @param {(edge: import('./lane-graph.js').Edge) => number} vMaxOf Spawn speed of an edge.
+ * @returns {SourceRuntime} Runtime.
+ */
+function newSource(st, src, index, t0, vMaxOf) {
+  const edge = st.graph.edgeIndex.get(src.laneId);
+  if (edge === undefined || edge >= st.graph.laneCount) throw new Error(`Traffic source names unknown lane ${src.laneId}`);
+  const e = st.graph.edges[edge];
+  const rng = sourceStream(st, index, src.laneId);
+  const intervalS = src.ratePerH > 0 ? 3600 / src.ratePerH : Infinity;
+  const first = Number.isFinite(intervalS) ? t0 + range(rng, 0, intervalS) : Infinity;
+  return { laneId: src.laneId, edge, intervalS, nextT: first, model: drawModel(st, rng), rng, x: e.xs[0], z: e.zs[0], vMax: vMaxOf(e) };
+}
+
+/**
+ * Ring stations, densities and the road of each lane edge, for the state's graph.
+ * @param {TrafficState} st State.
+ * @param {(edge: import('./lane-graph.js').Edge) => number} vMaxOf Spawn speed of an edge.
+ * @returns {Pick<SpawnerState, 'stations' | 'density' | 'roadOfEdge' | 'candidates'>} Stations.
+ */
+function buildStations(st, vMaxOf) {
   const traffic = /** @type {import('../../contracts/map.js').TrafficConfig} */ (st.map.traffic);
   const edges = st.graph.edges;
-  const rows = [...new Set(st.mixModel)].map((m) => modelRows(st.params, st.modelKeys[m]));
-  /** @type {(edge: import('./lane-graph.js').Edge) => number} */
-  const vMaxOf = (edge) => rows.reduce((v, { model, cls }) => Math.max(v, SPAWN_SPEED_SHARE * edgeBaseSpeed(edge, cls, model.kind)), 0);
-  const sources = traffic.sources.map((src, i) => {
-    const edge = st.graph.edgeIndex.get(src.laneId);
-    if (edge === undefined || edge >= st.graph.laneCount) throw new Error(`Traffic source names unknown lane ${src.laneId}`);
-    const rng = streamFor(st.seed, st.map.id, SOURCE_STREAM_BASE + i);
-    const intervalS = src.ratePerH > 0 ? 3600 / src.ratePerH : Infinity;
-    const first = Number.isFinite(intervalS) ? t0 + range(rng, 0, intervalS) : Infinity;
-    return { edge, intervalS, nextT: first, model: drawModel(st, rng), rng, x: edges[edge].xs[0], z: edges[edge].zs[0], vMax: vMaxOf(edges[edge]) };
-  });
   const roadOfEdge = new Int32Array(edges.length).fill(-1);
   const stations = st.map.roads.map((road, r) => {
     /** @type {number[]} */ const es = [];
@@ -167,13 +199,59 @@ export function createSpawner(st, t0) {
   });
   const maxStations = stations.reduce((m, s) => Math.max(m, s.s.length), 0);
   return {
-    sources,
-    ringRng: streamFor(st.seed, st.map.id, RING_STREAM_INDEX),
     stations,
     density: st.map.roads.map((r) => traffic.densityPerKm[r.id] ?? 0),
     roadOfEdge,
     candidates: new Int32Array(maxStations),
   };
+}
+
+/**
+ * Spawner state for a traffic state; draws each source's first emission.
+ * @param {TrafficState} st State.
+ * @param {number} t0 Time of the first step.
+ * @returns {SpawnerState} Spawner.
+ */
+export function createSpawner(st, t0) {
+  const traffic = /** @type {import('../../contracts/map.js').TrafficConfig} */ (st.map.traffic);
+  const vMaxOf = vMaxOfMix(st);
+  return {
+    sources: traffic.sources.map((src, i) => newSource(st, src, i, t0, vMaxOf)),
+    ringRng: streamFor(st.seed, st.map.id, RING_STREAM_INDEX),
+    ...buildStations(st, vMaxOf),
+  };
+}
+
+/**
+ * Moves the spawner onto the state's new graph and its map's current traffic block (after
+ * `rebaseState`): a source whose lane is still a source keeps its stream, pending emission and
+ * emitted count; a new source draws its first emission from `t0`; the ring stream carries on;
+ * stations, densities and roads are rebuilt.
+ * @param {TrafficState} st State, already on the new graph.
+ * @param {number} t0 Time of the next step.
+ * @returns {void}
+ */
+export function rebaseSpawner(st, t0) {
+  const traffic = /** @type {import('../../contracts/map.js').TrafficConfig} */ (st.map.traffic);
+  const old = st.spawner;
+  const vMaxOf = vMaxOfMix(st);
+  /** @type {Map<string, {src: SourceRuntime, emitted: number}>} */
+  const kept = new Map(old.sources.map((src, i) => [src.laneId, { src, emitted: st.stats.sourceEmitted[i] ?? 0 }]));
+  /** @type {number[]} */
+  const emitted = [];
+  const sources = traffic.sources.map((src, i) => {
+    const prev = kept.get(src.laneId);
+    const intervalS = src.ratePerH > 0 ? 3600 / src.ratePerH : Infinity;
+    if (!prev || prev.src.intervalS !== intervalS) {
+      emitted.push(0);
+      return newSource(st, src, i, t0, vMaxOf);
+    }
+    emitted.push(prev.emitted);
+    const e = /** @type {number} */ (st.graph.edgeIndex.get(src.laneId));
+    return { ...prev.src, edge: e, vMax: vMaxOf(st.graph.edges[e]) };
+  });
+  st.stats.sourceEmitted = emitted;
+  st.spawner = { sources, ringRng: old.ringRng, ...buildStations(st, vMaxOf) };
 }
 
 /**

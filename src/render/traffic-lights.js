@@ -33,6 +33,7 @@ import {
 import { signalState } from '../world/index.js';
 import { HAS_DOM } from './assets.js';
 import { facingYaw } from './math.js';
+import { resourceGetter } from './shared-resources.js';
 import { TriangleSoup, localToWorld } from './triangle-soup.js';
 
 /** @typedef {import('../contracts/map.js').GameMap} GameMap */
@@ -189,6 +190,9 @@ function createDigitAtlas() {
  * @typedef {object} TrafficLightOptions
  * @property {ReadonlySet<string>} [cantilever] Ids of signals hung from a cantilever arm; the rest
  *   stand on a side pole.
+ * @property {import('./shared-resources.js').SharedResources} [shared] Shared materials, lens
+ *   geometry and digit atlas; the build then leaves them alone on `dispose`. The countdown buffer
+ *   stays the build's own.
  */
 
 /**
@@ -201,13 +205,19 @@ export function buildTrafficLights(map, options = {}) {
   const group = new Group();
   group.name = 'traffic-lights';
   const body = new TriangleSoup();
-  const lampGeometry = new CircleGeometry(LENS_M / 2, 16);
+  /** @type {(() => void)[]} */
+  const owned = [];
+  const resource = resourceGetter(options.shared, owned);
+  const lampGeometry = resource('signal-lens', () => new CircleGeometry(LENS_M / 2, 16));
   /** @type {Record<string, {on: MeshBasicMaterial, off: MeshStandardMaterial}>} */
   const mats = {};
   for (const [lamp, color] of Object.entries(LAMP_COLORS)) {
     mats[lamp] = {
-      on: new MeshBasicMaterial({ color }),
-      off: new MeshStandardMaterial({ color: 0x1b1b1b, emissive: color, emissiveIntensity: 0.06, roughness: 0.4 }),
+      on: resource(`signal-lamp-on:${lamp}`, () => new MeshBasicMaterial({ color })),
+      off: resource(
+        `signal-lamp-off:${lamp}`,
+        () => new MeshStandardMaterial({ color: 0x1b1b1b, emissive: color, emissiveIntensity: 0.06, roughness: 0.4 }),
+      ),
     };
   }
   /** @type {{signalId: string, lamp: 'red' | 'yellow' | 'green', mesh: Mesh}[]} */
@@ -276,7 +286,7 @@ export function buildTrafficLights(map, options = {}) {
       lamps.push({ signalId: signal.id, lamp, mesh });
     }
   }
-  const bodyMaterial = new MeshStandardMaterial({ color: 0x2a2d30, roughness: 0.7 });
+  const bodyMaterial = resource('signal-body', () => new MeshStandardMaterial({ color: 0x2a2d30, roughness: 0.7 }));
   const geometry = body.toGeometry();
   if (geometry) {
     const mesh = new Mesh(geometry, bodyMaterial);
@@ -286,8 +296,11 @@ export function buildTrafficLights(map, options = {}) {
   }
 
   // Countdown digits: one geometry for every head, 2 digits × 2 triangles each.
-  const atlas = createDigitAtlas();
-  const digitMaterial = new MeshBasicMaterial({ vertexColors: true, map: atlas, transparent: true, alphaTest: 0.3 });
+  const atlas = resource('signal-digit-atlas', createDigitAtlas);
+  const digitMaterial = resource(
+    'signal-digits',
+    () => new MeshBasicMaterial({ vertexColors: true, map: atlas, transparent: true, alphaTest: 0.3 }),
+  );
   /** @type {BufferGeometry | null} */
   let digitGeometry = null;
   /** @type {Float32BufferAttribute | null} */
@@ -360,14 +373,7 @@ export function buildTrafficLights(map, options = {}) {
     dispose() {
       geometry?.dispose();
       digitGeometry?.dispose();
-      lampGeometry.dispose();
-      bodyMaterial.dispose();
-      digitMaterial.dispose();
-      atlas?.dispose();
-      for (const m of Object.values(mats)) {
-        m.on.dispose();
-        m.off.dispose();
-      }
+      for (const free of owned) free();
     },
   };
 }

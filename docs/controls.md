@@ -1,7 +1,8 @@
 # Controls
 
 Every control is a key and an on-screen button with the key drawn on it, so the same layout serves
-a keyboard, a mouse and a touch screen. Bindings live once, in `KEY_BINDINGS`
+a keyboard, a mouse and a touch screen. Free-look is the one exception: its on-screen form is a
+drag on empty screen space, not a button. Bindings live once, in `KEY_BINDINGS`
 (`src/contracts/controls.js`); the input module, the on-screen buttons and the help table on the
 home page all read it.
 
@@ -40,7 +41,20 @@ top right; the home page has the same choice. The choice is stored in `localStor
   a low bonnet and a steering wheel; or from the rider's eyes over the handlebar, mirrors and dash
   cowl, rolling with half the bike's lean. The mirrors are dark: there are no live mirrors.
 
-The view never changes the run: it is not part of a frame, the score or the replay.
+**Free-look**, as in PUBG: hold C and move the mouse, or drag empty screen space with the mouse
+or one finger, to look around the vehicle while it keeps driving on its controls. Holding C locks
+the pointer where the browser allows it (Esc or releasing C gives it back); a drag never takes a
+finger already on a pedal, lever or the steering. In the chase view the camera orbits the vehicle,
+a full circle sideways and from just above the ground to nearly overhead, never under it; in the
+cockpit view the head turns about 100° either way. On release the view eases back behind the
+vehicle with a 0.2 s time constant (`LOOK_RETURN_S` in `src/render/scene.js`), mostly back within
+about half a second; losing focus or hiding the tab
+releases it, and a camera switch drops it. While paused, C and the mouse still look round (the
+pause overlay covers the screen, so a drag does not). The angles per pixel are `LOOK_RAD_PER_PX`
+in `src/game/camera-control.js`, the limits `CHASE_LOOK_ELEV` and `COCKPIT_LOOK_YAW_MAX`.
+
+The view never changes the run: neither the camera mode nor free-look is part of a frame, the
+input, the score, the HUD state or the replay.
 
 ## On-screen layout
 
@@ -63,7 +77,7 @@ them stays readable.
 | Gear lever | Số + over Số −, with the gear on the knob between them; a plus/minus lever, not a P-R-N-D gate, so one lever serves both presets | — |
 | Right-hand console | hazard over Phanh tay | **Lùi**, the push-back button, between the grip and the speed panel |
 | Speed panel | left of the stalk, with the gear and the rpm bar | right of the grip, no gear |
-| Top right | Góc nhìn, Tạm dừng | the same |
+| Top right | Góc nhìn, Tạm dừng, with the toasts under them (left of them on a landscape phone) | the same |
 
 - The layout is checked at 1280 × 720, 1100 × 600, 844 × 390, 800 × 360 and 774 × 390 (the HUD
   box of a notched 844 px phone). Every control is at
@@ -83,10 +97,12 @@ them stays readable.
   roll as it opens, and the handbrake's handle tilts up and turns red while applied. The throttle
   grip is held, not twisted: pressing it applies full throttle. The indicator and hazard buttons
   blink while on.
-- **Top centre:** breach and notice toasts, newest first. A notice shows for `HUD_NOTICE_S`
+- **Top right:** breach and notice toasts, newest first, under the top-right buttons and clear of
+  the controls, the speed panel and the top-left score box. A notice shows for `HUD_NOTICE_S`
   (`src/game/hud-state.js`), a breach for `TOAST_MS` (`src/ui/lib/toast-stack.js`). On a short
-  viewport (a landscape phone) only the newest one shows, with a "+N" count of the others; the
-  result screen lists them all.
+  viewport (under 480 px tall, a landscape phone) there is no room under the buttons, so the
+  stack sits in the button row, left of the buttons, and only the newest toast shows, with a "+N"
+  count of the others; the result screen lists them all.
 
 A `hold` button acts from the first pointer down until the last pointer lifts; a `press` button
 fires once when the pointer is lifted inside it. Buttons never take focus, so a held key keeps
@@ -131,6 +147,7 @@ and Page Down beside the arrows for the gears.
 | Phanh tay (ô tô) | L | hold | right of the gear lever |
 | Phanh sau (xe máy) | Space | hold | left hand lever on Thực tế |
 | Lùi xe bằng chân (xe máy) | R | hold | **Lùi** button right of the grip |
+| Nhìn quanh xe (giữ) | C | hold | — (or drag empty screen space) |
 | Đổi góc nhìn | V | press | — |
 | Tạm dừng / tiếp tục | Esc, P | press | — |
 

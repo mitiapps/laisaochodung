@@ -10,6 +10,7 @@
 import { ACESFilmicToneMapping, PCFSoftShadowMap, Scene, SRGBColorSpace, Vector3, WebGLRenderer } from 'three';
 import { DT } from '../contracts/units.js';
 import { buildActors } from './actors.js';
+import { createChunkManager } from './chunk-manager.js';
 import { buildCockpit } from './cockpit.js';
 import { releaseModels } from './assets.js';
 import { createFallGhosts, createShake, createSkidMarks, shakeAmplitude, skidSegments } from './effects.js';
@@ -25,20 +26,34 @@ import { buildPedestrianLights } from './pedestrian-lights.js';
 import { buildTrafficLights } from './traffic-lights.js';
 import { createVehicleView, lampState } from './vehicle-view.js';
 import { vehicleModel } from './vehicles/index.js';
+import { loadedChunks } from '../world/endless/index.js';
+
+/**
+ * Time (ms) a frame spends building queued endless chunks (design). A chunk takes several of these
+ * steps, so it lands over a few frames; one step can still run longer (the costliest single steps
+ * are one large building or the merged facade mesh).
+ */
+export const CHUNK_BUILD_BUDGET_MS = 4;
 
 /** @typedef {import('../contracts/map.js').GameMap} GameMap */
 /** @typedef {import('../contracts/vehicle.js').VehicleInfo} VehicleInfo */
 /** @typedef {import('../contracts/telemetry.js').Frame} Frame */
 /** @typedef {import('../contracts/modules.js').Renderer} Renderer */
+/** @typedef {import('../world/endless/chunk.js').EndlessChunk} EndlessChunk */
 
 /**
  * @typedef {object} World
  * @property {Scene} scene Scene.
- * @property {ReturnType<typeof buildRoadMeshes>} road Road, kerbs and markings.
- * @property {ReturnType<typeof buildScenery>} scenery Buildings and street furniture.
- * @property {ReturnType<typeof buildSigns>} signs Signs.
- * @property {ReturnType<typeof buildTrafficLights>} lights Signal heads.
- * @property {ReturnType<typeof buildPedestrianLights>} pedestrianLights Pedestrian signal heads.
+ * @property {ReturnType<typeof buildRoadMeshes> | null} road Road, kerbs and markings (null on an
+ *   endless map, whose chunks draw their own).
+ * @property {ReturnType<typeof buildScenery> | null} scenery Buildings and street furniture (null
+ *   on an endless map).
+ * @property {ReturnType<typeof buildSigns> | null} signs Signs (null on an endless map).
+ * @property {ReturnType<typeof buildTrafficLights> | null} lights Signal heads (null on an endless map).
+ * @property {ReturnType<typeof buildPedestrianLights> | null} pedestrianLights Pedestrian signal
+ *   heads (null on an endless map).
+ * @property {ReturnType<typeof createChunkManager> | null} chunks The drawn chunks of an endless
+ *   map, every loaded chunk already built; null on a static map.
  * @property {ReturnType<typeof buildRouteMarkers>} markers Route markers.
  * @property {ReturnType<typeof buildActors>} actors Scripted actors and traffic.
  * @property {ReturnType<typeof createEnvironment>} environment Lights, fog and rain.
@@ -55,6 +70,10 @@ import { vehicleModel } from './vehicles/index.js';
  * @returns {number} Seconds.
  */
 const nowS = () => performance.now() / 1000;
+/** Seconds without a `render` call after which a free-look change redraws the last frame itself. */
+const LOOK_STALL_S = 0.1;
+/** Frame time a free-look redraw after a still spell eases by, so the ease back never jumps. */
+const LOOK_FRAME_S = 1 / 60;
 
 /**
  * Whether a WebGL context runs on a software rasteriser, by its unmasked renderer name.
@@ -117,7 +136,9 @@ export function farFor(quality) {
 
 /**
  * The scene of one map and vehicle, built in draw order: road, scenery, signs, lights, route
- * markers, actors (instanced), environment, then the ego and its effects. Needs no WebGL context.
+ * markers, actors (instanced), environment, then the ego and its effects. An endless map draws its
+ * road, scenery, signs and lights per chunk through a chunk manager instead, with every chunk loaded
+ * in the map built at once. Needs no WebGL context.
  * @param {GameMap} map Map.
  * @param {VehicleInfo} vehicleInfo Player vehicle.
  * @param {{quality?: RenderQuality}} [options] Quality; `high` by default.
@@ -125,21 +146,29 @@ export function farFor(quality) {
  */
 export function buildWorld(map, vehicleInfo, { quality = 'high' } = {}) {
   const scene = new Scene();
-  const road = buildRoadMeshes(map);
-  scene.add(road.group);
-  const scenery = buildScenery(map, SCENERY_KIT, { lambert: quality === 'low' });
-  scene.add(scenery.group);
-  const signs = buildSigns(map);
-  scene.add(signs.group);
-  const lights = buildTrafficLights(map);
-  scene.add(lights.group);
-  const pedestrianLights = buildPedestrianLights(map);
-  scene.add(pedestrianLights.group);
+  const lambert = quality === 'low';
+  const endless = map.kind === 'endless';
+  /** @type {ReturnType<typeof createEnvironment> | null} */
+  let environment = null;
+  const chunks = endless
+    ? createChunkManager(scene, { environment: map.environment, kit: SCENERY_KIT, lambert, onChange: () => environment?.invalidate() })
+    : null;
+  const road = endless ? null : buildRoadMeshes(map);
+  const scenery = endless ? null : buildScenery(map, SCENERY_KIT, { lambert });
+  const signs = endless ? null : buildSigns(map);
+  const lights = endless ? null : buildTrafficLights(map);
+  const pedestrianLights = endless ? null : buildPedestrianLights(map);
+  for (const part of [road, scenery, signs, lights, pedestrianLights]) if (part) scene.add(part.group);
+  if (chunks) {
+    chunks.apply(loadedChunks(map), []);
+    chunks.flush();
+  }
   const markers = buildRouteMarkers(map);
   scene.add(markers.group);
   const actors = buildActors(map);
   scene.add(actors.group);
-  const environment = createEnvironment(scene, road.asphalt, { farM: farFor(quality) });
+  const asphalt = chunks ? chunks.asphalt : /** @type {ReturnType<typeof buildRoadMeshes>} */ (road).asphalt;
+  environment = createEnvironment(scene, asphalt, { farM: farFor(quality) });
 
   const config = vehicleModel(vehicleInfo.id, vehicleInfo.legalClass);
   const ego = createVehicleView({ config, lengthM: vehicleInfo.lengthM, widthM: vehicleInfo.widthM, lamps: true });
@@ -158,6 +187,7 @@ export function buildWorld(map, vehicleInfo, { quality = 'high' } = {}) {
     signs,
     lights,
     pedestrianLights,
+    chunks,
     markers,
     actors,
     environment,
@@ -169,11 +199,12 @@ export function buildWorld(map, vehicleInfo, { quality = 'high' } = {}) {
       cockpit.dispose();
       ego.dispose();
       actors.dispose();
-      road.dispose();
-      scenery.dispose();
-      signs.dispose();
-      lights.dispose();
-      pedestrianLights.dispose();
+      road?.dispose();
+      scenery?.dispose();
+      signs?.dispose();
+      lights?.dispose();
+      pedestrianLights?.dispose();
+      chunks?.dispose();
       markers.dispose();
       skids.dispose();
       environment.dispose();
@@ -203,7 +234,7 @@ export function createRenderer(canvas, map, vehicleInfo) {
   gl.shadowMap.type = PCFSoftShadowMap;
 
   const world = buildWorld(map, vehicleInfo, { quality });
-  const { scene, lights, pedestrianLights, markers, actors, environment, ego, cockpit, skids, ghosts } = world;
+  const { scene, lights, pedestrianLights, chunks, markers, actors, environment, ego, cockpit, skids, ghosts } = world;
   const offsets = wheelOffsets(vehicleInfo.legalClass, vehicleInfo.lengthM, vehicleInfo.widthM);
   const shake = createShake();
 
@@ -222,6 +253,12 @@ export function createRenderer(canvas, map, vehicleInfo) {
   let drawCalls = 0;
   /** @type {{prev: Frame | null, frame: Frame, alpha: number} | null} The last frame drawn, for a redraw on a camera switch. */
   let last = null;
+  /** Wall time of the last `render` call: the loop renders every frame while the run is running. */
+  let lastRender = -Infinity;
+  /** @type {number | null} Pending free-look redraw while no frame is being rendered. */
+  let lookFrame = null;
+  /** A free-look change that no draw has shown yet. */
+  let lookDirty = false;
 
   /**
    * Per-tick bookkeeping for a frame not seen before.
@@ -274,12 +311,15 @@ export function createRenderer(canvas, map, vehicleInfo) {
     const spinAhead = frame.ego.wheels.map((w) => w.spin * DT * Math.max(0, Math.min(1, alpha)) - w.spin * DT);
     const angles = wheelAngles.map((a, i) => a + (spinAhead[i] ?? 0));
     focus.set(pose.x, pose.y, pose.z);
+    // A few ms of chunk building per frame, before the night scan so a new chunk is lit at once.
+    chunks?.advance(CHUNK_BUILD_BUDGET_MS);
     const night = environment.update(frame.env, focus, now);
     ego.update(pose, frame.ego, angles, lampState(frame.ego, frame.t, night));
     cockpit.update(frame.ego.wheels[0]?.steer ?? 0);
     actors.update(prev, frame, alpha, newTick);
-    lights.update(frame.trafficLights, frame.t);
-    pedestrianLights.update(frame.t);
+    lights?.update(frame.trafficLights, frame.t);
+    pedestrianLights?.update(frame.t);
+    chunks?.update(frame);
     markers.update(frame, now);
     ghosts.update(now);
     const lean = motorbike ? leanAngle(frame.ego.speed, frame.ego.yawRate) : 0;
@@ -288,11 +328,56 @@ export function createRenderer(canvas, map, vehicleInfo) {
     drawCalls = gl.info.render.calls;
   }
 
+  /**
+   * While the loop renders no frames (paused or stalled), redraws the last frame on an animation
+   * frame for a free-look change, one redraw per animation frame however many changes arrive, and
+   * keeps redrawing while the view eases back. A change that arrives just after the last render
+   * (the loop stopped on a finish or a pause) waits frame by frame until the stall window has
+   * passed, unless the loop renders it first.
+   */
+  function scheduleLookDraw() {
+    if (lookFrame !== null || !last || typeof requestAnimationFrame !== 'function') return;
+    lookFrame = requestAnimationFrame(() => {
+      lookFrame = null;
+      if (disposed || !last || !lookDirty) return;
+      const now = nowS();
+      if (now - lastRender < LOOK_STALL_S) {
+        scheduleLookDraw();
+        return;
+      }
+      // After a still spell, ease by one frame instead of the whole gap.
+      if (now - lastDraw > LOOK_STALL_S) lastDraw = now - LOOK_FRAME_S;
+      lookDirty = false;
+      draw(last.prev, last.frame, last.alpha, false);
+      const offset = rig.lookOffset();
+      if (!offset.held && (offset.yaw !== 0 || offset.pitch !== 0)) {
+        lookDirty = true;
+        scheduleLookDraw();
+      }
+    });
+  }
+
   return {
     render(prev, frame, alpha) {
       if (disposed) throw new Error('Renderer used after dispose');
       last = { prev, frame, alpha };
+      lastRender = nowS();
       draw(prev, frame, alpha, false);
+      // An ease back still under way carries on by itself if the loop stops now.
+      const offset = rig.lookOffset();
+      lookDirty = !offset.held && (offset.yaw !== 0 || offset.pitch !== 0);
+      if (lookDirty) scheduleLookDraw();
+    },
+    applyChunks(added, removed) {
+      if (disposed) return;
+      if (!chunks) throw new Error('applyChunks needs an endless map');
+      chunks.apply(added, removed);
+    },
+    look(input) {
+      if (disposed) return;
+      rig.look(input);
+      lookDirty = true;
+      scheduleLookDraw();
     },
     setCameraMode(mode) {
       if (disposed) return;
@@ -316,6 +401,8 @@ export function createRenderer(canvas, map, vehicleInfo) {
       if (disposed) return;
       disposed = true;
       last = null;
+      if (lookFrame !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(lookFrame);
+      lookFrame = null;
       world.dispose();
       gl.dispose();
       releaseModels().catch((err) => console.error('Releasing models failed', err));

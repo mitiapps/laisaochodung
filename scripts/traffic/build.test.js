@@ -36,6 +36,7 @@ describe('compileTrafficParams', () => {
     expect(params.models.motorbike).toMatchObject({ class: 'motorbike', kind: 'motorbike' });
     expect(params.classes.motorbike.reactionMeanS).toBe(0.79);
     expect(params.violations.nearEgoViolationBoost).toBe(1);
+    expect(params.endless?.mix).toEqual({ motorbike: 0.75, car: 0.12, taxi: 0.06, bus: 0.02, truck: 0.05 });
     const shares = Object.values(params.personalities).map((p) => p.share);
     expect(shares.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 9);
   });
@@ -59,6 +60,10 @@ describe('compileTrafficParams', () => {
     ['a zero turn speed', (d) => (d.behaviour.minTurnSpeedMps = 0), /behaviour\.minTurnSpeedMps: must be positive/],
     ['a missing long-vehicle length', (d) => (delete d.behaviour.longVehicleM, delete d.behaviour.paramBasis.longVehicleM), /behaviour\.longVehicleM/],
     ['a source without an https url', (d) => (d.sources['tfd-errata'].url = 'ftp://x'), /sources\.tfd-errata/],
+    ['an endless mix not summing to 1', (d) => (d.endless.mix.car = 0.5), /endless\.mix: shares sum/],
+    ['an endless mix naming an unknown model', (d) => ((d.endless.mix.rickshaw = 0), (d.endless.mix.car = 0.12)), /endless\.mix\.rickshaw: unknown model/],
+    ['an inverted endless spawn ring', (d) => (d.endless.spawnRingM = [300, 60]), /endless\.spawnRingM: max is below min/],
+    ['an endless value without a basis', (d) => delete d.endless.paramBasis.densityPerKm, /endless\.densityPerKm: missing paramBasis/],
   ];
   it.each(broken)('rejects %s', async (_, mutate, pattern) => {
     const doc = await shipped();

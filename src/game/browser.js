@@ -3,6 +3,8 @@
  * Everything that touches `fetch`, the DOM or WebGL lives here, so `session.js` stays testable.
  */
 
+import { ENDLESS_MAP_ID, ENDLESS_TRAFFIC_MAP_ID } from '../world/endless/index.js';
+import { loadEndlessMap } from './endless.js';
 import { ID_PATTERN, checkRunOptions } from './session.js';
 
 /** @typedef {import('../contracts/map.js').GameMap} GameMap */
@@ -13,13 +15,19 @@ import { ID_PATTERN, checkRunOptions } from './session.js';
 /** @typedef {import('../contracts/traffic.js').TrafficParams} TrafficParams */
 
 /**
- * Loads `maps/<id>.json` from the site root.
+ * Loads `maps/<id>.json` from the site root. The reserved ids `endless` and `endless-traffic` have
+ * no map file: they load the endless tiles and build a fresh first window from them, seeded by
+ * `seed` (`src/game/endless.js`); `endless-traffic` also loads the traffic parameters and builds the
+ * window with traffic.
  * @param {string} mapId Map id.
- * @param {{fetchFn?: typeof fetch, baseUrl?: string}} [options] Fetch and base URL.
+ * @param {{fetchFn?: typeof fetch, baseUrl?: string, seed?: number}} [options] Fetch, base URL and
+ *   the endless map's seed (0 by default).
  * @returns {Promise<GameMap>} Parsed map; the sim validates it with `assertMap`.
  */
-export async function loadMap(mapId, { fetchFn = fetch, baseUrl = import.meta.env.BASE_URL } = {}) {
+export async function loadMap(mapId, { fetchFn = fetch, baseUrl = import.meta.env.BASE_URL, seed = 0 } = {}) {
   if (!ID_PATTERN.test(mapId)) throw new Error(`Invalid map id "${mapId}"`);
+  if (mapId === ENDLESS_MAP_ID) return loadEndlessMap(seed, { fetchFn, baseUrl });
+  if (mapId === ENDLESS_TRAFFIC_MAP_ID) return loadEndlessMap(seed, { fetchFn, baseUrl, traffic: await loadTrafficParams() });
   const url = `${baseUrl}maps/${mapId}.json`;
   const res = await fetchFn(url);
   if (!res.ok) throw new Error(`Map ${mapId}: HTTP ${res.status} for ${url}`);

@@ -11,7 +11,8 @@
  * - Night: materials with a numeric `userData.nightEmissive` get `emissiveIntensity = night × value`
  *   (lit windows, sign boards), and objects with a numeric `userData.nightOnly` show only from that
  *   night factor on (lamp glow sprites). The scene is scanned again whenever its child count
- *   changes, so builders added later are picked up.
+ *   changes, so builders added later are picked up, and after `invalidate` (an endless map swaps
+ *   chunk groups, which can leave the count unchanged).
  */
 
 import {
@@ -27,7 +28,7 @@ import {
   Vector3,
 } from 'three';
 import { daylight, sunElevation } from './math.js';
-import { headingVector } from '../geometry/index.js';
+import { headingVector, normalizeAngle } from '../geometry/index.js';
 
 /** @typedef {import('three').Scene} Scene */
 /** @typedef {import('three').MeshStandardMaterial} MeshStandardMaterial */
@@ -71,6 +72,7 @@ export function environmentLook(env) {
 /**
  * @typedef {object} SceneEnvironment
  * @property {(env: FrameEnv, focus: Vector3, nowS: number) => number} update Apply the look; returns the night factor.
+ * @property {() => void} invalidate Scan the scene for night targets again on the next update.
  * @property {() => void} dispose Free resources.
  */
 
@@ -130,6 +132,9 @@ export function createEnvironment(scene, asphalt, { farM = FAR_M } = {}) {
   let scannedChildren = -1;
 
   return {
+    invalidate() {
+      scannedChildren = -1;
+    },
     update(env, focus, nowS) {
       const look = environmentLook(env);
       if (scene.children.length !== scannedChildren) {
@@ -315,11 +320,40 @@ export function cockpitTarget(pose, legalClass) {
  *   next `follow` snaps.
  * @property {(pose: {x: number, y: number, z: number, heading: number}, leanRad: number, dtS: number, snap: boolean, shake: [number, number, number]) => void} follow
  *   Place the camera for a pose; `leanRad` is the drawn lean (+ to the left).
+ * @property {(input: import('../contracts/modules.js').LookInput) => void} look Free-look: add to
+ *   the view offset (clamped per mode) and set whether it is held. Reset by a mode switch.
+ * @property {() => void} resetLook Drop the view offset at once.
+ * @property {() => {yaw: number, pitch: number, held: boolean}} lookOffset Current view offset.
  */
+
+/** Chase free-look: lowest and highest elevation of the camera over the vehicle, in radians. */
+export const CHASE_LOOK_ELEV = Object.freeze({ min: 0.15, max: 1.4 });
+/** Cockpit free-look: the head turns at most this far either way (about 100°), in radians. */
+export const COCKPIT_LOOK_YAW_MAX = (100 * Math.PI) / 180;
+/** Cockpit free-look: the head tilts at most this far up or down, in radians. */
+export const COCKPIT_LOOK_PITCH_MAX = 0.6;
+/** Time constant of the free-look ease back behind the vehicle after release, in seconds. */
+export const LOOK_RETURN_S = 0.2;
+/** Below this offset (radians) the ease back ends exactly at zero. */
+const LOOK_EPS = 1e-3;
+const UP = Object.freeze(new Vector3(0, 1, 0));
+
+/**
+ * @param {number} v Value.
+ * @param {number} lo Lowest.
+ * @param {number} hi Highest.
+ * @returns {number} Clamped value.
+ */
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 /**
  * The camera rig: a chase camera smoothed toward its target, or a rigid cockpit camera at the
- * eyes. Both take the collision shake.
+ * eyes. Both take the collision shake. Free-look adds a view offset on top: the chase camera
+ * orbits the vehicle rigidly (eye and aim turn together about the vehicle, so the framing holds),
+ * a full circle in yaw and between `CHASE_LOOK_ELEV` in elevation, so it never dips under the
+ * ground; the cockpit camera turns the head, at most `COCKPIT_LOOK_YAW_MAX` either way. The offset
+ * is applied after the chase smoothing, so it responds at once, and eases back with time constant
+ * `LOOK_RETURN_S` once released. At zero offset the camera is placed exactly as without it.
  * @param {number} aspect Aspect ratio.
  * @param {'car' | 'motorbike' | 'moped'} legalClass Vehicle class.
  * @param {number} [farM] Far plane in metres; `FAR_M` by default.
@@ -334,6 +368,17 @@ export function createCameraRig(aspect, legalClass, farM = FAR_M) {
   /** @type {import('../contracts/controls.js').CameraMode} */
   let mode = 'chase';
   let primed = false;
+  // Free-look offset: + yaw turns the view left, + pitch tilts it down.
+  let yaw = 0;
+  let pitch = 0;
+  let held = false;
+  // Elevation of the unsmoothed chase eye over the vehicle, which bounds the chase pitch offset.
+  const base = chaseTarget({ x: 0, y: 0, z: 0, heading: 0 }, legalClass);
+  const baseElev = Math.atan2(base.eye[1], Math.hypot(base.eye[0], base.eye[2]));
+  const pivot = new Vector3();
+  const arm = new Vector3();
+  const aim = new Vector3();
+  const axis = new Vector3();
   return {
     camera,
     mode: () => mode,
@@ -342,10 +387,37 @@ export function createCameraRig(aspect, legalClass, farM = FAR_M) {
       if (next === mode) return;
       mode = next;
       primed = false;
+      yaw = 0;
+      pitch = 0;
       camera.fov = mode === 'cockpit' ? cockpit.fovDeg : CHASE_FOV_DEG;
       camera.updateProjectionMatrix();
     },
+    look({ dyaw = 0, dpitch = 0, held: h }) {
+      if (!Number.isFinite(dyaw) || !Number.isFinite(dpitch)) throw new RangeError('look needs finite angles');
+      held = h === true;
+      if (mode === 'cockpit') {
+        yaw = clamp(yaw + dyaw, -COCKPIT_LOOK_YAW_MAX, COCKPIT_LOOK_YAW_MAX);
+        pitch = clamp(pitch + dpitch, -COCKPIT_LOOK_PITCH_MAX, COCKPIT_LOOK_PITCH_MAX);
+      } else {
+        yaw = normalizeAngle(yaw + dyaw);
+        pitch = clamp(pitch + dpitch, CHASE_LOOK_ELEV.min - baseElev, CHASE_LOOK_ELEV.max - baseElev);
+      }
+    },
+    resetLook() {
+      yaw = 0;
+      pitch = 0;
+    },
+    lookOffset: () => ({ yaw, pitch, held }),
     follow(pose, leanRad, dtS, snap, shake) {
+      if (!held && (yaw !== 0 || pitch !== 0)) {
+        const k = 1 - Math.exp(-Math.max(0, dtS) / LOOK_RETURN_S);
+        yaw -= yaw * k;
+        pitch -= pitch * k;
+        if (Math.abs(yaw) < LOOK_EPS && Math.abs(pitch) < LOOK_EPS) {
+          yaw = 0;
+          pitch = 0;
+        }
+      }
       if (mode === 'cockpit') {
         const t = cockpitTarget(pose, legalClass);
         eye.set(...t.eye);
@@ -364,9 +436,39 @@ export function createCameraRig(aspect, legalClass, farM = FAR_M) {
           look.lerp(target.set(...t.look), Math.min(1, k * 2));
         }
       }
+      if (mode === 'chase' && (yaw !== 0 || pitch !== 0)) {
+        // Orbit: turn the eye and the aim together about the vehicle, yaw first, then raise or
+        // lower both about the horizontal axis across the arm, keeping the eye's elevation inside
+        // `CHASE_LOOK_ELEV`.
+        pivot.set(pose.x, pose.y, pose.z);
+        arm.copy(eye).sub(pivot);
+        aim.copy(look).sub(pivot);
+        if (yaw !== 0) {
+          arm.applyAxisAngle(UP, yaw);
+          aim.applyAxisAngle(UP, yaw);
+        }
+        const flat = Math.hypot(arm.x, arm.z);
+        if (flat > 1e-6) {
+          const elev = Math.atan2(arm.y, flat);
+          const turn = clamp(elev + pitch, CHASE_LOOK_ELEV.min, CHASE_LOOK_ELEV.max) - elev;
+          if (turn !== 0) {
+            axis.set(arm.x / flat, 0, arm.z / flat).cross(UP).normalize();
+            arm.applyAxisAngle(axis, turn);
+            aim.applyAxisAngle(axis, turn);
+          }
+        }
+        camera.position.set(pivot.x + arm.x + shake[0], pivot.y + arm.y + shake[1], pivot.z + arm.z + shake[2]);
+        camera.lookAt(pivot.x + aim.x, pivot.y + aim.y, pivot.z + aim.z);
+        return;
+      }
       camera.position.set(eye.x + shake[0], eye.y + shake[1], eye.z + shake[2]);
       camera.lookAt(look);
       if (mode === 'cockpit' && cockpit.rollPerLean !== 0) camera.rotateZ(leanRad * cockpit.rollPerLean);
+      if (mode === 'cockpit' && (yaw !== 0 || pitch !== 0)) {
+        // Head turn inside the rolled frame: yaw about the head's up axis, then the tilt.
+        camera.rotateY(yaw);
+        camera.rotateX(-pitch);
+      }
     },
   };
 }

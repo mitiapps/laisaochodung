@@ -6,6 +6,7 @@
 import { Color, Group, Mesh, MeshStandardMaterial, PlaneGeometry } from 'three';
 import { createSignTexture } from './assets.js';
 import { facingYaw } from './math.js';
+import { resourceGetter } from './shared-resources.js';
 import { signArt } from './sign-art.js';
 import { TriangleSoup } from './triangle-soup.js';
 
@@ -66,19 +67,29 @@ export function plateOutline(art) {
 }
 
 /**
+ * Frees a face material and its texture.
+ * @param {MeshStandardMaterial} m Material.
+ */
+const freeFace = (m) => {
+  m.map?.dispose();
+  m.dispose();
+};
+
+/**
  * Builds every sign of the map.
  * @param {GameMap} map Map.
+ * @param {{shared?: import('./shared-resources.js').SharedResources}} [options] Shared materials
+ *   and plate geometries; the build then leaves them alone on `dispose`.
  * @returns {{group: Group, dispose: () => void}} Signs.
  */
-export function buildSigns(map) {
+export function buildSigns(map, { shared } = {}) {
   const group = new Group();
   group.name = 'signs';
   const posts = new TriangleSoup();
   const backs = new TriangleSoup();
-  /** @type {Map<string, MeshStandardMaterial>} */
-  const faceMaterials = new Map();
-  /** @type {Map<string, PlaneGeometry>} */
-  const planes = new Map();
+  /** @type {(() => void)[]} */
+  const owned = [];
+  const resource = resourceGetter(shared, owned);
 
   for (const sign of map.signs) {
     const art = signArt(sign.code);
@@ -89,25 +100,21 @@ export function buildSigns(map) {
     const outline = plateOutline(art).map(([x, y]) => /** @type {[number, number]} */ ([x, y + centreY]));
     backs.addStandingOutline(origin, yaw, outline, POST_M / 2 + 0.005, -1);
 
-    const key = `${sign.code}|${sign.value ?? ''}`;
-    let material = faceMaterials.get(key);
-    if (!material) {
-      const texture = createSignTexture(sign.code, sign.value);
-      material = new MeshStandardMaterial({
-        color: texture ? new Color(0xffffff) : new Color(0xcccccc),
-        map: texture,
-        alphaTest: 0.5,
-        transparent: false,
-        roughness: 0.5,
-      });
-      faceMaterials.set(key, material);
-    }
-    const planeKey = `${art.widthM}x${art.heightM}`;
-    let plane = planes.get(planeKey);
-    if (!plane) {
-      plane = new PlaneGeometry(art.widthM, art.heightM);
-      planes.set(planeKey, plane);
-    }
+    const material = resource(
+      `sign-face:${sign.code}|${sign.value ?? ''}`,
+      () => {
+        const texture = createSignTexture(sign.code, sign.value);
+        return new MeshStandardMaterial({
+          color: texture ? new Color(0xffffff) : new Color(0xcccccc),
+          map: texture,
+          alphaTest: 0.5,
+          transparent: false,
+          roughness: 0.5,
+        });
+      },
+      freeFace,
+    );
+    const plane = resource(`sign-plane:${art.widthM}x${art.heightM}`, () => new PlaneGeometry(art.widthM, art.heightM));
     const face = new Mesh(plane, material);
     face.name = `sign-${sign.id}`;
     face.position.set(origin.x, centreY, origin.z);
@@ -119,7 +126,7 @@ export function buildSigns(map) {
     group.add(face);
   }
 
-  const metal = new MeshStandardMaterial({ color: 0x8a8d90, roughness: 0.6, metalness: 0.3 });
+  const metal = resource('sign-metal', () => new MeshStandardMaterial({ color: 0x8a8d90, roughness: 0.6, metalness: 0.3 }));
   for (const [name, s] of /** @type {const} */ ([
     ['sign-posts', posts],
     ['sign-backs', backs],
@@ -138,12 +145,7 @@ export function buildSigns(map) {
       group.traverse((o) => {
         if (o instanceof Mesh && !(o.geometry instanceof PlaneGeometry)) o.geometry.dispose();
       });
-      for (const p of planes.values()) p.dispose();
-      for (const m of faceMaterials.values()) {
-        m.map?.dispose();
-        m.dispose();
-      }
-      metal.dispose();
+      for (const free of owned) free();
     },
   };
 }

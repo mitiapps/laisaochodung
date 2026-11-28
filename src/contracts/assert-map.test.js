@@ -18,3 +18,20 @@ describe('checkMap on malformed road lane lists', () => {
     expect(() => assertMap(m)).toThrow(ContractError);
   });
 });
+
+describe('checkMap on the map kind', () => {
+  it('accepts the three map kinds and rejects any other', () => {
+    for (const kind of ['tutorial', 'osm', 'endless']) {
+      const m = structuredClone(MAP);
+      m.kind = kind;
+      if (kind === 'osm') {
+        m.attribution = '© OpenStreetMap contributors, ODbL';
+        m.origin = { lat: 10.78, lon: 106.7 };
+      }
+      expect(checkMap(m), kind).toEqual([]);
+    }
+    const m = structuredClone(MAP);
+    m.kind = 'city';
+    expect(checkMap(m).join('\n')).toMatch(/kind/u);
+  });
+});

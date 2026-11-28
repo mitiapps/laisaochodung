@@ -9,6 +9,7 @@
   import Pedal from './controls/pedal.svelte';
   import RoundButton from './controls/round-button.svelte';
   import SteeringSlider from './controls/steering-slider.svelte';
+  import { dragLook } from './drag-look.js';
   import { formatGear, formatScore, formatSpeed, formatTally } from '../lib/format.js';
   import {
     CAMERA_SHORT_NAMES,
@@ -42,10 +43,11 @@
    *   ontogglevoice?: () => void,
    *   onpause: () => void,
    *   ondismiss: (episodeId: string) => void,
+   *   onlook?: import('./drag-look.js').OnDragLook,
    *   runKey?: number,
    * }}
    */
-  let { state: hud, vehicle, toasts, controls, cameraMode = 'chase', voiceMuted = null, ontogglevoice = () => {}, onpause, ondismiss, runKey = 0 } = $props();
+  let { state: hud, vehicle, toasts, controls, cameraMode = 'chase', voiceMuted = null, ontogglevoice = () => {}, onpause, ondismiss, onlook = () => {}, runKey = 0 } = $props();
 
   const free = $derived(hud.mode === 'free');
   const isCar = $derived(vehicle.legalClass === 'car');
@@ -83,6 +85,8 @@
   // Below 480 px of viewport height only the newest toast-stack item shows, with a count of the rest.
   const newest = $derived(newestToast(notices, toasts));
   const SHORT_HIDDEN = '[@media(max-height:480px)]:hidden';
+  /** Width of the top-right button row, which changes with its labels; the toast stack keeps clear of it. */
+  let buttonsW = $state(0);
 
   let showBadges = $state(true);
   $effect(() =>
@@ -118,9 +122,10 @@
   <div
     class="absolute inset-0 pb-[max(0.75rem,env(safe-area-inset-bottom))] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pt-[max(0.75rem,env(safe-area-inset-top))]"
   >
-    <div class="relative h-full w-full" style:--hud-cx={place.cx}>
+    <div class="relative h-full w-full" style:--hud-cx={place.cx} style:--hud-buttons-w="{buttonsW}px">
       <!-- The control layer: the only part of the HUD that takes pointers. A restart (a new
-           `runKey`) rebuilds it, so no control keeps pointers from the last run. -->
+           `runKey`) rebuilds it, so no control keeps pointers from the last run. A drag that
+           starts on its empty space (mouse or one finger) is free-look (`dragLook`). -->
       {#key runKey}
         <div
           class="pointer-events-auto absolute inset-0 touch-none select-none"
@@ -128,9 +133,10 @@
           role="presentation"
           onpointerdown={(e) => e.preventDefault()}
           oncontextmenu={(e) => e.preventDefault()}
+          use:dragLook={onlook}
         >
           <!-- Lifted above the pause overlay, so pause and the camera stay usable while paused. -->
-          <div class="absolute right-0 top-0 z-10 flex gap-2">
+          <div class="absolute right-0 top-0 z-10 flex gap-2" data-testid="hud-top-buttons" bind:clientWidth={buttonsW}>
             {#if voiceMuted !== null}
               <!-- Only on maps with spoken lines; null hides it. -->
               <button
@@ -230,7 +236,7 @@
       {/key}
 
       <!-- Readouts: no actions. -->
-      <div class="absolute left-0 top-0 flex items-start gap-2">
+      <div class="absolute left-0 top-0 flex items-start gap-2" data-testid="hud-readouts">
         <div class="rounded-lg border border-white/60 bg-white/90 px-3 py-1.5 shadow-md backdrop-blur">
           {#if free}
             <p class="text-xs text-stone-600">Lái tự do</p>
@@ -289,12 +295,15 @@
         {/if}
       </div>
 
-      <!-- Toasts: top centre, height capped clear of the controls and the top-right buttons; the
-           newest first, so the cap never hides it. Below 480 px of viewport height (a landscape
-           phone) only the newest item shows, with a "+N" count of the hidden ones, since two toasts
-           do not fit above the controls there. -->
+      <!-- Toasts: top right, under the top-right buttons (their 56 px row and the key badges hanging
+           8 px below it), height capped clear of the controls and the speed panel; the newest
+           first, so the cap never hides it. Below 480 px of viewport height (a landscape phone)
+           there is no room under the buttons, so the stack moves into the button row, left of the
+           buttons (`--hud-buttons-w`, measured, since the labels change), and only the newest item
+           shows, with a "+N" count of the hidden ones. The width cap keeps it clear of the
+           top-left score or tally box and nav arrow. -->
       <div
-        class="absolute left-1/2 top-0 flex max-h-[calc(100dvh-16rem)] w-72 max-w-[calc(100%-26rem)] min-w-60 -translate-x-1/2 flex-col gap-2 overflow-y-auto overflow-x-hidden"
+        class="absolute right-0 top-[4.5rem] flex max-h-[calc(100dvh-20.5rem)] w-72 max-w-[calc(100%-12rem)] min-w-60 flex-col gap-2 overflow-y-auto overflow-x-hidden [@media(max-height:480px)]:right-[calc(var(--hud-buttons-w)+0.5rem)] [@media(max-height:480px)]:top-0 [@media(max-height:480px)]:max-h-[calc(100dvh-16rem)] [@media(max-height:480px)]:max-w-[calc(100%-var(--hud-buttons-w)-12.5rem)]"
         data-testid="toast-stack"
       >
         {#if notices.length > 0}

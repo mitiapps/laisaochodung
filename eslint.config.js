@@ -103,10 +103,10 @@ export default defineConfig([
     'src/world',
     importRule('\\./|\\.\\./(contracts|geometry)/', 'src/world imports only src/contracts and src/geometry.'),
   ),
-  // Nested src/world directories: siblings one level up stay inside src/world; anything two levels
-  // up must be src/contracts or src/geometry.
+  // Nested src/world directories (traffic, endless): siblings one level up stay inside src/world;
+  // anything two levels up must be src/contracts or src/geometry.
   pureBlock(
-    'src/world/traffic',
+    'src/world/*',
     importRule(
       '\\./|\\.\\./(?!\\.\\.?/)[^/]+\\.js$|\\.\\./\\.\\./(contracts|geometry)/',
       'src/world imports only src/contracts and src/geometry.',

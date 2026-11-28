@@ -26,10 +26,28 @@ export function chunkKey(x, z) {
   return `${Math.floor(x / CHUNK_M)},${Math.floor(z / CHUNK_M)}`;
 }
 
+/**
+ * Runs a stepwise build to the end in one go.
+ * @template R
+ * @param {Generator<void, R, void>} steps Steps.
+ * @returns {R} What the build returns.
+ */
+export function drain(steps) {
+  let r = steps.next();
+  while (!r.done) r = steps.next();
+  return r.value;
+}
+
 export class ChunkedSoups {
-  constructor() {
+  /**
+   * @param {string | null} [only] Put every soup in this one chunk instead of splitting by
+   *   position: an endless-map chunk, already one culling unit, whose square straddles four
+   *   `CHUNK_M` cells.
+   */
+  constructor(only = null) {
     /** @type {Map<string, Map<string, TriangleSoup>>} */
     this.chunks = new Map();
+    this.only = only;
   }
 
   /**
@@ -40,7 +58,7 @@ export class ChunkedSoups {
    * @returns {TriangleSoup} Soup.
    */
   at(x, z, material) {
-    const key = chunkKey(x, z);
+    const key = this.only ?? chunkKey(x, z);
     let chunk = this.chunks.get(key);
     if (!chunk) {
       chunk = new Map();
@@ -64,6 +82,19 @@ export class ChunkedSoups {
   build(group, materials) {
     /** @type {Mesh[]} */
     const out = [];
+    drain(this.buildSteps(group, materials, out));
+    return out;
+  }
+
+  /**
+   * `build` one mesh at a time: yields after each mesh it adds, so a caller can spread the merge
+   * over several frames.
+   * @param {Group} group Parent.
+   * @param {Record<string, Material>} materials Materials by key.
+   * @param {Mesh[]} out Receives each mesh as it is added.
+   * @returns {Generator<void, void, void>} Steps.
+   */
+  *buildSteps(group, materials, out) {
     for (const [key, chunk] of this.chunks) {
       for (const [material, soup] of chunk) {
         const mat = materials[material];
@@ -78,8 +109,8 @@ export class ChunkedSoups {
         mesh.matrixAutoUpdate = false;
         group.add(mesh);
         out.push(mesh);
+        yield;
       }
     }
-    return out;
   }
 }

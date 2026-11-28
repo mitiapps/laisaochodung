@@ -29,6 +29,10 @@
  *
  * `stepWorld` is the one composite step, scripted actors then traffic, shared by the sim and
  * the test frame builder.
+ *
+ * On the endless window map the map changes under the traffic as chunks load and unload:
+ * `rebaseTraffic` moves the state onto the lane graph of the new window between two steps. A step
+ * on a map whose roads no longer match the graph throws.
  */
 
 import { ACTOR_LIGHTS } from '../../contracts/telemetry.js';
@@ -46,10 +50,10 @@ import { distracted, perceiveLeader, resetPerception } from './human-factors.js'
 import { GO_ROUND_AFTER_S, GO_ROUND_LOOK_M, chooseSlot, goRoundEgo, inTurnBand, moveTouches, overlapsAt, pathBlocked } from './moto-slots.js';
 import { stepMobil } from './mobil.js';
 import { detectContacts, makeWreck } from './contacts.js';
-import { STOPPED_MPS, createSpawner, inViewCone, runSpawner } from './spawner.js';
+import { STOPPED_MPS, createSpawner, inViewCone, rebaseSpawner, runSpawner } from './spawner.js';
 import { queryGrid, rebuildGrid } from './grid.js';
 import { changingLane, moveAcross, tryMandatoryLaneChange } from './lane-change.js';
-import { edgeLateral, edgeLimitKmh, edgePoint, lanesUnder } from './lane-graph.js';
+import { buildLaneGraph, edgeLateral, edgeLimitKmh, edgePoint, lanesUnder } from './lane-graph.js';
 import {
   chooseNext,
   claimAdd,
@@ -59,8 +63,10 @@ import {
   edgeInsert,
   posePreview,
   edgeRemove,
+  rebaseState,
   refreshBaseSpeed,
   sortEdgeLists,
+  sweepOptions,
   updatePose,
 } from './state.js';
 
@@ -1423,6 +1429,7 @@ function refreshListPositions(st, listPos) {
 export function stepTraffic(state, input) {
   checkInput(input);
   const st = state;
+  checkGraph(st);
   const sc = scratchOf(st);
   st.t = input.t;
   const e = input.ego;
@@ -1547,6 +1554,47 @@ export function stepTraffic(state, input) {
   for (let i = 0; i < st.activeCount; i += 1) latch(st, st.active[i], input.t);
   st.tick += 1;
   return { state: st, poses, incidents };
+}
+
+/**
+ * Throws when the map's roads no longer match the lane graph (a window map changed without
+ * `rebaseTraffic`): every edge index would point at the wrong lane. Compares the road ids in
+ * order, which any chunk change alters (one string comparison per road).
+ * @param {TrafficState} st State.
+ * @returns {void}
+ */
+function checkGraph(st) {
+  const roads = st.map.roads;
+  const ids = st.graph.roadIds;
+  let same = roads.length === ids.length;
+  for (let i = 0; same && i < ids.length; i += 1) same = roads[i].id === ids[i];
+  if (!same) throw new Error(`Map ${st.map.id} changed under its traffic: call rebaseTraffic after each change`);
+}
+
+/**
+ * Moves traffic onto its map after the map changed in place (the endless window map after
+ * `applyToWindowMap`), between two steps: rebuilds the lane graph of the map as it is now and
+ * remaps every agent by lane and connector id (`rebaseState`). Agents on lanes that left the
+ * window despawn (`window`); lanes that left the window lie at least a chunk ring behind the ego, out
+ * of view. Sources keep their streams by lane id, new sources draw a first emission, and the ring
+ * stations, grid and step scratch are rebuilt (`rebaseSpawner`). Deterministic: the same state and
+ * map give the same result. `map` must be the state's map object (the one the window changes).
+ * @param {TrafficState} state Traffic state (changed in place).
+ * @param {GameMap} map Its map, as it is now.
+ * @returns {{removed: number, despawned: number}} Edges gone and agents despawned.
+ */
+export function rebaseTraffic(state, map) {
+  const st = state;
+  if (map !== st.map) throw new Error('rebaseTraffic needs the map object the traffic runs on');
+  if (!map.traffic) throw new Error(`Map ${map.id} has no traffic block`);
+  const before = st.stats.despawned.window;
+  const graph = buildLaneGraph(map, st.params.behaviour, sweepOptions(map, st.params), st.params.speedDefaults);
+  const remap = rebaseState(st, graph);
+  rebaseSpawner(st, st.t + DT);
+  SCRATCH.delete(st);
+  let removed = 0;
+  for (const i of remap) if (i < 0) removed += 1;
+  return { removed, despawned: st.stats.despawned.window - before };
 }
 
 /**

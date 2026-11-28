@@ -389,8 +389,9 @@ describe('createSim', () => {
 
 describe('createSim assists option', () => {
   /** @type {GameMap[]} */
-  const SHIPPED = JSON.parse(readFileSync(new URL('../../public/maps/index.json', import.meta.url), 'utf8')).map(
-    (/** @type {{id: string}} */ m) => JSON.parse(readFileSync(new URL(`../../public/maps/${m.id}.json`, import.meta.url), 'utf8')),
+  const SHIPPED = JSON.parse(readFileSync(new URL('../../public/maps/index.json', import.meta.url), 'utf8'))
+    .filter((/** @type {{kind: string}} */ m) => m.kind !== 'endless')
+    .map((/** @type {{id: string}} */ m) => JSON.parse(readFileSync(new URL(`../../public/maps/${m.id}.json`, import.meta.url), 'utf8')),
   );
 
   /**
@@ -462,8 +463,9 @@ describe('createSim traffic option', () => {
   /** @type {import('../contracts/traffic.js').TrafficParams} */
   const PARAMS = JSON.parse(readFileSync(new URL('../generated/traffic-params.json', import.meta.url), 'utf8'));
   /** @type {GameMap[]} */
-  const SHIPPED = JSON.parse(readFileSync(new URL('../../public/maps/index.json', import.meta.url), 'utf8')).map(
-    (/** @type {{id: string}} */ m) => JSON.parse(readFileSync(new URL(`../../public/maps/${m.id}.json`, import.meta.url), 'utf8')),
+  const SHIPPED = JSON.parse(readFileSync(new URL('../../public/maps/index.json', import.meta.url), 'utf8'))
+    .filter((/** @type {{kind: string}} */ m) => m.kind !== 'endless')
+    .map((/** @type {{id: string}} */ m) => JSON.parse(readFileSync(new URL(`../../public/maps/${m.id}.json`, import.meta.url), 'utf8')),
   );
   const TRAFFIC = /** @type {const} */ ({ traffic: 'map', params: PARAMS, runSeed: 7 });
   /** map-junction with the start mid-way along rw-e1, so traffic from the lane's source runs up behind the ego. */

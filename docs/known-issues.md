@@ -187,6 +187,12 @@ says what happens and where.
   within half a step (`DT / 2`) of `wreckClearS`, because step times are float sums of `DT`; that
   slack is a rounding guard, not a tuning value, so retune `wreckClearS` and leave the slack
   alone.
+- **Free-look can show traffic appear and vanish.** The spawner hides ring spawns and despawns in
+  a cone behind the player's heading, not the camera's (`inViewCone` in
+  `src/world/traffic/spawner.js`), and a wreck far behind is removed out of the forward view. Free-look
+  turning the view behind the vehicle, on a map with traffic, can show NPCs pop in or out 60 to
+  150 m away. Feeding the view heading to traffic would put the camera into the sim, which the
+  view-only camera rule forbids.
 - **A wreck vanishes in view.** It is removed in one step, with no fade or blink first.
 - **NPCs cannot wreck scripted actors.** Traffic agents stop for scripted actors (perceived
   exactly), and a scripted actor holds for anything in its path, so neither ever strikes the other.
@@ -249,6 +255,39 @@ says what happens and where.
 - The lane-change detector has been checked only against scripted and autopilot drivers. If a
   human play-test shows false breaches from jerky steering, add a dwell or depth threshold to
   `lane-line-cross` from that evidence, not from bot data.
+- **Endless map: chunk builds still cost a little per frame.** A chunk takes about 21 ms of CPU to
+  build in Node, so the renderer builds it in steps (road, each scenery building, each merged
+  mesh, then props, signs and signals) under a 4 ms budget per frame
+  (`CHUNK_BUILD_BUDGET_MS` in `src/render/renderer.js`; steps in `src/render/chunk-manager.js`). In Node a frame with chunk work then
+  costs 4.4 ms at the median, 6.7 ms at p95 and 12 ms at worst: one building or the merged facade
+  mesh cannot be split further. The finished chunk's geometry goes to the GPU in the frame it
+  joins the scene, which Node cannot measure; nothing has been measured in a browser yet.
+- **Endless map with traffic: far window-edge sources hold part of the cap.** The 20 window-edge
+  sources of the 5 × 5 window lie 380 m or more from the ego, beyond the 300 m outer ring, and
+  emit `densityPerKm × sourceFreeSpeedKmh` agents per hour each. The cap of 86 stays full: 77 to
+  81 agents were inside the ring with the ego standing still, and a mean of 72 to 75 (51 at the
+  fewest) during a moving drive, all headless, so agents beyond the ring hold some 6 to 40% of the
+  cap. On the 5 km streaming drive (seed 7, run seed 4242, headless), a variant with every source
+  rate at 0 held more agents near the ego: a mean of 83 in the ring (75 with sources) and 20
+  within 100 m (19), at the fewest 59 (54) and 6 (5). The sources stay, since the plan asks for
+  window-edge sources; dropping them (`sources: []` in `endlessTrafficConfig`) or lowering the
+  source rate in the `endless` group of `data/traffic/params.yaml` is the fix if the area around
+  the ego ever looks thin.
+- **Endless map with traffic: rebases are tested headless only.** Moving the traffic onto a new
+  window (`rebaseTraffic`) rebuilds the lane graph of the whole window: about 4 ms warm on the
+  5 × 5 window, with a tail of about 7 ms at p99 and 17 ms at worst over a 60 km drive (headless,
+  on a loaded machine), and five of them per recentre. The session applies at most one window
+  change per animation frame, so a recentre spreads over five frames even when the loop takes
+  catch-up steps. Nothing has been measured in a browser yet; caching the graph per chunk would cut
+  the rebuild to the gained chunk and its seams. During a moving drive no agent reaches a window-edge sink or is removed while its
+  body is mirrored (agents despawn behind the ego long before their chunk unloads), so those paths
+  are covered by static tests only. The `buildLaneGraph` speed-up it needed was checked to give
+  identical graphs on every shipped map once, by a script; no kept test compares the two.
+- **Endless map with traffic: no `agentScale`.** The dev fallback that scales a map's traffic cap
+  copies the map, which a window map cannot be, so the session rejects any `agentScale` but 1 on
+  `endless-traffic`.
+- **Endless map: no floating origin.** Positions are world metres in float32 on the GPU and in
+  Rapier, so jitter is expected some 10 to 20 km from the start; the window has no distance limit.
 
 ## Data licences
 

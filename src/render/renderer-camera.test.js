@@ -125,6 +125,105 @@ describe('renderer camera modes', () => {
     });
   }
 
+  it('free-look redraws the last frame only while no frame is rendered, once per animation frame, and through the ease back', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    let nowMs = 1000;
+    vi.spyOn(performance, 'now').mockImplementation(() => nowMs);
+    /** @type {(() => void)[]} */
+    const queued = [];
+    vi.stubGlobal('requestAnimationFrame', (/** @type {() => void} */ cb) => queued.push(cb));
+    vi.stubGlobal('cancelAnimationFrame', () => {
+      queued.length = 0;
+    });
+    const flush = () => {
+      for (const cb of queued.splice(0)) cb();
+    };
+    try {
+      const vehicle = /** @type {VehicleInfo} */ (VEHICLES.find((v) => v.legalClass === 'car'));
+      const start = MAP.route.start.pos;
+      const frames = buildFrames({ map: MAP, vehicle, path: [[start.x, start.z], [start.x + 1, start.z]], speed: 0, durationS: 0.1 });
+      const renderer = createRenderer(canvas, MAP, vehicle);
+      renderer.look?.({ dyaw: 0.3, held: true });
+      expect(queued).toHaveLength(0);
+      renderer.render(null, frames[0], 1);
+      // Running: the loop draws the change, so the waiting redraw never draws.
+      renderer.look?.({ dyaw: 0.3, held: true });
+      nowMs += 1000 / 60;
+      renderer.render(null, frames[0], 1);
+      flush();
+      expect(draws).toHaveLength(2);
+      expect(queued).toHaveLength(0);
+      // Paused: many changes, one redraw.
+      nowMs += 500;
+      renderer.look?.({ dyaw: 0.1, held: true });
+      renderer.look?.({ dyaw: 0.1, held: true });
+      expect(queued).toHaveLength(1);
+      flush();
+      expect(draws).toHaveLength(3);
+      expect(queued).toHaveLength(0);
+      /** @returns {number} Animation frames until the ease back stops redrawing. */
+      const easeFrames = () => {
+        let n = 0;
+        while (queued.length > 0 && n < 200) {
+          nowMs += 1000 / 60;
+          flush();
+          n += 1;
+        }
+        return n;
+      };
+      // Released while paused, right after a redraw: redraws until the view is back behind the car.
+      renderer.look?.({ held: false });
+      const quick = easeFrames();
+      expect(quick).toBeGreaterThan(5);
+      expect(quick).toBeLessThan(200);
+      expect(draws).toHaveLength(3 + quick);
+      // Released after holding still for a second: the first redraw eases by one frame, not the
+      // whole still spell, so the ease back takes as long.
+      renderer.look?.({ dyaw: 0.5, held: true });
+      flush();
+      nowMs += 1000;
+      renderer.look?.({ held: false });
+      const still = easeFrames();
+      const quick2 = (() => {
+        renderer.look?.({ dyaw: 0.5, held: true });
+        flush();
+        renderer.look?.({ held: false });
+        return easeFrames();
+      })();
+      expect(Math.abs(still - quick2)).toBeLessThanOrEqual(1);
+      // Released just after the loop stopped (a finish or a pause): the redraw waits out the stall
+      // window instead of being dropped, so the last picture is back behind the car.
+      renderer.look?.({ dyaw: 0.5, held: true });
+      nowMs += 1000 / 60;
+      renderer.render(null, frames[0], 1);
+      const before = draws.length;
+      nowMs += 5;
+      renderer.look?.({ held: false });
+      const late = easeFrames();
+      expect(late).toBeGreaterThan(5);
+      expect(late).toBeLessThan(200);
+      expect(draws.length).toBeGreaterThan(before);
+      // Released while running, then the loop stops mid ease: the ease back carries on by itself.
+      renderer.look?.({ dyaw: 0.5, held: true });
+      nowMs += 1000 / 60;
+      renderer.render(null, frames[0], 1);
+      renderer.look?.({ held: false });
+      nowMs += 1000 / 60;
+      renderer.render(null, frames[0], 1);
+      const stopped = draws.length;
+      expect(easeFrames()).toBeGreaterThan(5);
+      expect(draws.length).toBeGreaterThan(stopped);
+      expect(queued).toHaveLength(0);
+      renderer.look?.({ dyaw: 0.1, held: true });
+      renderer.dispose();
+      expect(queued).toHaveLength(0);
+      expect(() => renderer.look?.({ dyaw: 0.1, held: true })).not.toThrow();
+      expect(queued).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('a fall ghost copies the bike with its body shown and without the cockpit', async () => {
     const { createVehicleView } = await import('./vehicle-view.js');
     const { vehicleModel } = await import('./vehicles/index.js');

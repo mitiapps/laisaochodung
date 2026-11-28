@@ -7,8 +7,9 @@
  * @typedef {object} MapIndexEntry
  * @property {string} id Map id; the map is `public/maps/<id>.json`.
  * @property {import('./vehicle.js').LocalText} name Display name.
- * @property {'tutorial' | 'osm'} kind Map kind.
- * @property {number} lengthM Route length in metres.
+ * @property {'tutorial' | 'osm' | 'endless'} kind Map kind. An `endless` entry has no map file: the
+ *   game assembles it from the tiles in `public/maps/endless/` and plays it in free mode only.
+ * @property {number} lengthM Route length in metres; 0 for an `endless` entry.
  * @property {string} [attribution] Attribution shown with OSM maps.
  */
 

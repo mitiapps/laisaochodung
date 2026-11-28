@@ -2,6 +2,9 @@
  * Traffic state: structure-of-arrays agent slots with a free list, per-edge agent lists ordered by
  * distance along the edge, and the per-agent setup draws.
  *
+ * The lane graph is fixed for the state's life, except on the endless window map, where
+ * `rebaseState` moves the state onto the graph of the new window (see `rebaseTraffic`).
+ *
  * Determinism: every agent owns the stream `streamFor(seed, map.id, spawnIndex)` and
  * draws its setup in a fixed order at spawn (personality, desired-speed factor, variant, route
  * seed); later draws come after these, so they never shift. Active slots are kept in ascending spawn index, and
@@ -12,7 +15,7 @@ import { PERSONALITIES } from '../../contracts/traffic.js';
 import { createStream, hash32, nextUint32, pick, range, streamFor, uniform } from '../random.js';
 import { normalizeAngle, projectOntoPolyline } from '../../geometry/index.js';
 import { buildLaneGraph, edgeLimitKmh, edgePoint } from './lane-graph.js';
-import { createGrid } from './grid.js';
+import { createGrid, rebuildGrid } from './grid.js';
 import { RING_STEPS, drawHumanFactors } from './human-factors.js';
 import { FLAG_COUNT, clearFlags } from './violations.js';
 import { DT } from '../../contracts/units.js';
@@ -25,11 +28,12 @@ import { DT } from '../../contracts/units.js';
 /** @typedef {import('./grid.js').Grid} Grid */
 
 /** Despawn reasons counted in `TrafficStats.despawned`. */
-export const DESPAWN_REASONS = Object.freeze(['sink', 'edge-held', 'ring', 'behind', 'dead-end', 'reset', 'wreck', 'stuck']);
+export const DESPAWN_REASONS = Object.freeze(['sink', 'edge-held', 'ring', 'behind', 'dead-end', 'reset', 'wreck', 'stuck', 'window']);
 /**
  * Why an agent left: `sink` it drove off the map, `edge-held` it stood held up at a map exit,
- * `stuck` a body in its way held it past the last-resort limit; the rest as named.
- * @typedef {'sink' | 'edge-held' | 'ring' | 'behind' | 'dead-end' | 'reset' | 'wreck' | 'stuck'} DespawnReason
+ * `stuck` a body in its way held it past the last-resort limit, `window` its lane left the endless
+ * window map (`rebaseTraffic`); the rest as named.
+ * @typedef {'sink' | 'edge-held' | 'ring' | 'behind' | 'dead-end' | 'reset' | 'wreck' | 'stuck' | 'window'} DespawnReason
  */
 
 /**
@@ -412,10 +416,103 @@ export function createTrafficState(map, params, runSeed) {
       spawned: 0,
       sourceEmitted: traffic.sources.map(() => 0),
       ringSpawned: 0,
-      despawned: { sink: 0, 'edge-held': 0, ring: 0, behind: 0, 'dead-end': 0, reset: 0, wreck: 0, stuck: 0 },
+      despawned: { sink: 0, 'edge-held': 0, ring: 0, behind: 0, 'dead-end': 0, reset: 0, wreck: 0, stuck: 0, window: 0 },
     },
   };
   return state;
+}
+
+/**
+ * Moves a state onto a new lane graph of its (changed) map, matching edges by lane or connector
+ * id. Kept edges keep their relative order, so the edge remap is monotonic. In order:
+ * 1. while the old graph is still installed, agents on an edge the new graph lacks despawn
+ *    (`window`), and a survivor's claim on a gone connector is dropped;
+ * 2. every per-slot edge index (`edge`, `nextEdge`, `claim`, `redConn`, `noYieldConn`,
+ *    `intentLane`) is remapped, a gone one becoming −1 (and its lane-change intent cleared);
+ * 3. the per-edge agent and claimant lists move to their new index (lists of gone edges are
+ *    reused for new ones), and the per-edge tables (`halfWidth`, `openSides`, `laneIndexOf`) and
+ *    the grid (filled with the survivors) are rebuilt for the new graph;
+ * 4. a survivor on a lane with no next edge chosen whose lane now has successors (a window-edge
+ *    sink that gained a seam join) chooses one; no other agent draws, so route draws stay put.
+ * The spawner and the step scratch are the caller's (`rebaseTraffic`).
+ * @param {TrafficState} st State (changed in place).
+ * @param {LaneGraph} graph Lane graph of `st.map` as it is now.
+ * @returns {Int32Array} New index of each old edge, −1 when it is gone.
+ */
+export function rebaseState(st, graph) {
+  const old = st.graph;
+  const remap = new Int32Array(old.edges.length);
+  for (const e of old.edges) {
+    const i = graph.edgeIndex.get(e.id);
+    remap[e.index] = i === undefined || graph.edges[i].kind !== e.kind ? -1 : i;
+  }
+  // 1. Despawns and dropped claims, on the old graph.
+  for (let i = st.activeCount - 1; i >= 0; i -= 1) {
+    const k = st.active[i];
+    if (remap[st.edge[k]] < 0) despawnAgent(st, k, 'window');
+    else if (st.claim[k] >= 0 && remap[st.claim[k]] < 0) claimDrop(st, k);
+  }
+  // 2. Per-slot edge indices.
+  /** @type {(e: number) => number} */
+  const to = (e) => (e < 0 ? -1 : remap[e]);
+  for (let i = 0; i < st.activeCount; i += 1) {
+    const k = st.active[i];
+    st.edge[k] = remap[st.edge[k]];
+    st.nextEdge[k] = to(st.nextEdge[k]);
+    st.claim[k] = to(st.claim[k]);
+    st.redConn[k] = to(st.redConn[k]);
+    st.noYieldConn[k] = to(st.noYieldConn[k]);
+    if (st.intentLane[k] >= 0) {
+      st.intentLane[k] = remap[st.intentLane[k]];
+      if (st.intentLane[k] < 0) {
+        st.intent[k] = 0;
+        st.intentKind[k] = 0;
+      }
+    }
+  }
+  // 3. Per-edge lists and tables.
+  const n = graph.edges.length;
+  /** @type {(Int32Array | null)[]} */
+  const agents = new Array(n).fill(null);
+  /** @type {(Int32Array | null)[]} */
+  const claimants = new Array(n).fill(null);
+  const edgeCount = new Int32Array(n);
+  const claimCount = new Int32Array(n);
+  /** @type {Int32Array[]} */
+  const spareAgents = [];
+  for (let e = 0; e < old.edges.length; e += 1) {
+    const i = remap[e];
+    if (i < 0) {
+      spareAgents.push(st.edgeAgents[e]);
+      continue;
+    }
+    agents[i] = st.edgeAgents[e];
+    edgeCount[i] = st.edgeCount[e];
+    claimants[i] = st.claimants[e];
+    claimCount[i] = st.claimCount[e];
+  }
+  for (let i = 0; i < n; i += 1) {
+    // A kept edge keeps its kind, so only new edges need lists.
+    agents[i] ??= spareAgents.pop() ?? new Int32Array(st.capacity);
+    claimants[i] ??= new Int32Array(graph.edges[i].kind === 'connector' ? st.capacity : 0);
+  }
+  st.graph = graph;
+  st.edgeAgents = /** @type {Int32Array[]} */ (agents);
+  st.edgeCount = edgeCount;
+  st.claimants = /** @type {Int32Array[]} */ (claimants);
+  st.claimCount = claimCount;
+  st.halfWidth = laneHalfWidths(st.map, graph);
+  st.openSides = laneOpenSides(st.map, graph);
+  st.laneIndexOf = laneIndices(st.map, graph);
+  st.grid = createGrid(graph.bounds, st.capacity);
+  rebuildGrid(st.grid, st.active, st.activeCount, st.x, st.z);
+  // 4. Routes onto a seam that joined.
+  for (let i = 0; i < st.activeCount; i += 1) {
+    const k = st.active[i];
+    const e = graph.edges[st.edge[k]];
+    if (st.nextEdge[k] < 0 && e.kind === 'lane' && e.next.length > 0) chooseNext(st, k);
+  }
+  return remap;
 }
 
 /**

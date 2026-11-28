@@ -15,6 +15,7 @@ import {
   LANE_LINE_TYPES,
   MANOEUVRES,
   MAP_COLLECTIONS,
+  MAP_KINDS,
   MAP_SCHEMA_VERSION,
   OBSTACLE_KINDS,
   OPTIONAL_MAP_COLLECTIONS,
@@ -46,7 +47,7 @@ export function checkMap(map, options = {}) {
   if (m.schemaVersion !== MAP_SCHEMA_VERSION) c.fail('schemaVersion', `expected ${MAP_SCHEMA_VERSION}`);
   c.string(m.id, 'id');
   c.text(m.name, 'name');
-  c.oneOf(m.kind, ['tutorial', 'osm'], 'kind');
+  c.oneOf(m.kind, MAP_KINDS, 'kind');
   if (m.kind === 'osm') {
     c.string(m.attribution, 'attribution');
     if (c.object(m.origin, 'origin')) {

@@ -1,7 +1,8 @@
 /**
  * Runtime view of a map's lane graph: every lane and junction connector becomes one indexed edge
  * with precomputed lengths, the stop line that holds it, its speed limit, its successors and its
- * conflict zones. Built once per traffic state; nothing here changes while traffic runs.
+ * conflict zones. Built once per traffic state, and nothing here changes while traffic runs,
+ * except on the endless window map, where `rebaseTraffic` builds a new graph for each new window.
  *
  * Edge indices are lanes first, in map order (road by road, lane by lane), then connectors in map
  * order, so every loop over edges has a fixed order.
@@ -210,10 +211,11 @@ function endHeading(xs, zs, atEnd) {
 /**
  * Samples an edge every `SWING_SAMPLE_M` (and at its end).
  * @param {Edge} e Edge.
- * @returns {{s: number[], x: number[], z: number[]}} Samples.
+ * @returns {{s: number[], x: number[], z: number[], box: number[]}} Samples and their bounding box
+ *   `[minX, minZ, maxX, maxZ]`.
  */
 function samples(e) {
-  const out = { s: /** @type {number[]} */ ([]), x: /** @type {number[]} */ ([]), z: /** @type {number[]} */ ([]) };
+  const out = { s: /** @type {number[]} */ ([]), x: /** @type {number[]} */ ([]), z: /** @type {number[]} */ ([]), box: [Infinity, Infinity, -Infinity, -Infinity] };
   const p = { x: 0, z: 0, heading: 0 };
   const n = Math.max(1, Math.ceil(e.length / SWING_SAMPLE_M));
   for (let i = 0; i <= n; i += 1) {
@@ -222,6 +224,10 @@ function samples(e) {
     out.s.push(s);
     out.x.push(p.x);
     out.z.push(p.z);
+    out.box[0] = Math.min(out.box[0], p.x);
+    out.box[1] = Math.min(out.box[1], p.z);
+    out.box[2] = Math.max(out.box[2], p.x);
+    out.box[3] = Math.max(out.box[3], p.z);
   }
   return out;
 }
@@ -263,36 +269,82 @@ function addSwingConflicts(edges, laneCount, swingConflictM) {
   const conns = edges.slice(laneCount);
   const sampled = conns.map(samples);
   const lim2 = swingConflictM * swingConflictM;
-  for (let i = 0; i < conns.length; i += 1) {
-    for (let j = i + 1; j < conns.length; j += 1) {
-      const a = conns[i];
-      const b = conns[j];
-      if (a.junctionIndex !== b.junctionIndex || a.fromEdge === b.fromEdge) continue;
-      if (a.conflicts.some((c) => c.other === b.index) || parallelStraights(edges, a, b)) continue;
-      const sa = sampled[i];
-      const sb = sampled[j];
-      let aFrom = Infinity;
-      let aTo = -Infinity;
-      let bFrom = Infinity;
-      let bTo = -Infinity;
-      for (let p = 0; p < sa.s.length; p += 1) {
-        for (let q = 0; q < sb.s.length; q += 1) {
-          const dx = sa.x[p] - sb.x[q];
-          const dz = sa.z[p] - sb.z[q];
-          if (dx * dx + dz * dz >= lim2) continue;
-          aFrom = Math.min(aFrom, sa.s[p]);
-          aTo = Math.max(aTo, sa.s[p]);
-          bFrom = Math.min(bFrom, sb.s[q]);
-          bTo = Math.max(bTo, sb.s[q]);
-        }
+  // Pairs only form within a junction: group the connectors by junction, in edge order.
+  /** @type {Map<number, number[]>} */
+  const byJunction = new Map();
+  conns.forEach((c, i) => {
+    const list = byJunction.get(c.junctionIndex);
+    if (list) list.push(i);
+    else byJunction.set(c.junctionIndex, [i]);
+  });
+  for (const group of byJunction.values()) {
+    for (let gi = 0; gi < group.length; gi += 1) {
+      for (let gj = gi + 1; gj < group.length; gj += 1) {
+        swingPair(edges, conns, sampled, group[gi], group[gj], lim2);
       }
-      if (aFrom === Infinity) continue;
-      a.conflicts.push({ other: b.index, fromS: aFrom, toS: aTo, otherFromS: bFrom, otherToS: bTo, swing: true, merge: false });
-      b.conflicts.push({ other: a.index, fromS: bFrom, toS: bTo, otherFromS: aFrom, otherToS: aTo, swing: true, merge: false });
-      a.clearS = Math.max(a.clearS, aTo);
-      b.clearS = Math.max(b.clearS, bTo);
     }
   }
+}
+
+/**
+ * Adds the swing zone of one connector pair of the same junction, if any (see `addSwingConflicts`).
+ * @param {Edge[]} edges Edges.
+ * @param {Edge[]} conns Connectors, in edge order.
+ * @param {ReturnType<typeof samples>[]} sampled Samples of each connector.
+ * @param {number} i Index into `conns` of the first connector.
+ * @param {number} j Index into `conns` of the second, after the first.
+ * @param {number} lim2 Squared swing distance.
+ * @returns {void}
+ */
+function swingPair(edges, conns, sampled, i, j, lim2) {
+  const a = conns[i];
+  const b = conns[j];
+  if (a.fromEdge === b.fromEdge) return;
+  if (a.conflicts.some((c) => c.other === b.index) || parallelStraights(edges, a, b)) return;
+  const sa = sampled[i];
+  const sb = sampled[j];
+  // Sample boxes further apart than the swing distance hold no close pair.
+  const gap = Math.sqrt(lim2);
+  if (sa.box[0] - sb.box[2] >= gap || sb.box[0] - sa.box[2] >= gap || sa.box[1] - sb.box[3] >= gap || sb.box[1] - sa.box[3] >= gap) return;
+  let aFrom = Infinity;
+  let aTo = -Infinity;
+  let bFrom = Infinity;
+  let bTo = -Infinity;
+  for (let p = 0; p < sa.s.length; p += 1) {
+    for (let q = 0; q < sb.s.length; q += 1) {
+      const dx = sa.x[p] - sb.x[q];
+      const dz = sa.z[p] - sb.z[q];
+      if (dx * dx + dz * dz >= lim2) continue;
+      aFrom = Math.min(aFrom, sa.s[p]);
+      aTo = Math.max(aTo, sa.s[p]);
+      bFrom = Math.min(bFrom, sb.s[q]);
+      bTo = Math.max(bTo, sb.s[q]);
+    }
+  }
+  if (aFrom === Infinity) return;
+  a.conflicts.push({ other: b.index, fromS: aFrom, toS: aTo, otherFromS: bFrom, otherToS: bTo, swing: true, merge: false });
+  b.conflicts.push({ other: a.index, fromS: bFrom, toS: bTo, otherFromS: aFrom, otherToS: aTo, swing: true, merge: false });
+  a.clearS = Math.max(a.clearS, aTo);
+  b.clearS = Math.max(b.clearS, bTo);
+}
+
+/**
+ * Bounding box of a polygon.
+ * @param {readonly Vec2[]} poly Polygon.
+ * @returns {number[]} `[minX, minZ, maxX, maxZ]`.
+ */
+function boxOf(poly) {
+  let minX = Infinity;
+  let minZ = Infinity;
+  let maxX = -Infinity;
+  let maxZ = -Infinity;
+  for (const [x, z] of poly) {
+    minX = Math.min(minX, x);
+    maxX = Math.max(maxX, x);
+    minZ = Math.min(minZ, z);
+    maxZ = Math.max(maxZ, z);
+  }
+  return [minX, minZ, maxX, maxZ];
 }
 
 /**
@@ -309,7 +361,7 @@ function addSwingConflicts(edges, laneCount, swingConflictM) {
 function holdBackFromSweeps(edges, laneCount, sweep, maxHoldBackM) {
   const long = sweep.longVehicle;
   if (!long) return;
-  /** @type {Map<number, {poly: Vec2[], from: number}[]>} */
+  /** @type {Map<number, {poly: Vec2[], from: number, box: number[]}[]>} */
   const sweeps = new Map();
   const p = { x: 0, z: 0, heading: 0 };
   for (const c of edges.slice(laneCount)) {
@@ -317,7 +369,8 @@ function holdBackFromSweeps(edges, laneCount, sweep, maxHoldBackM) {
     const list = sweeps.get(c.junctionIndex) ?? [];
     for (let s = 0; s <= c.length + 1e-9; s += SWING_SAMPLE_M) {
       edgePoint(c, s, p);
-      list.push({ poly: footprint({ x: p.x, z: p.z }, p.heading, long.lengthM, long.widthM), from: c.fromEdge });
+      const poly = footprint({ x: p.x, z: p.z }, p.heading, long.lengthM, long.widthM);
+      list.push({ poly, from: c.fromEdge, box: boxOf(poly) });
     }
     sweeps.set(c.junctionIndex, list);
   }
@@ -331,7 +384,9 @@ function holdBackFromSweeps(edges, laneCount, sweep, maxHoldBackM) {
       const mid = Math.max(0, front - sweep.waitLengthM / 2);
       edgePoint(lane, mid, p);
       const box = footprint({ x: p.x, z: p.z }, p.heading, sweep.waitLengthM, 2 * sweep.waitHalfWidthM);
-      if (!polys.some((x) => polygonsIntersect(box, x.poly))) {
+      const bb = boxOf(box);
+      // Boxes that do not overlap cannot intersect: the bounding-box test skips most polygons.
+      if (!polys.some((x) => x.box[0] <= bb[2] && bb[0] <= x.box[2] && x.box[1] <= bb[3] && bb[1] <= x.box[3] && polygonsIntersect(box, x.poly))) {
         lane.holdS = Math.max(0, front);
         break;
       }
@@ -438,6 +493,27 @@ export function buildLaneGraph(map, params, sweep, speedDefaults = []) {
   let minZ = Infinity;
   let maxX = -Infinity;
   let maxZ = -Infinity;
+  // Stop lines by lane (map order kept), and signal and junction indices by id: one pass each
+  // instead of a scan per lane or connector.
+  /** @type {Map<string, import('../../contracts/map.js').StopLine[]>} */
+  const stopsByLane = new Map();
+  for (const sl of map.stopLines) {
+    for (const id of new Set(sl.laneIds)) {
+      const list = stopsByLane.get(id);
+      if (list) list.push(sl);
+      else stopsByLane.set(id, [sl]);
+    }
+  }
+  /** @type {Map<string, number>} */
+  const signalIndexOf = new Map();
+  map.signals.forEach((sg, i) => {
+    if (!signalIndexOf.has(sg.id)) signalIndexOf.set(sg.id, i);
+  });
+  /** @type {Map<string, number>} */
+  const junctionIndexOf = new Map();
+  map.junctions.forEach((j, i) => {
+    if (!junctionIndexOf.has(j.id)) junctionIndexOf.set(j.id, i);
+  });
 
   map.roads.forEach((road, roadIndex) => {
     for (const lane of road.lanes) {
@@ -446,15 +522,14 @@ export function buildLaneGraph(map, params, sweep, speedDefaults = []) {
       /** @type {import('../../contracts/map.js').StopLine | null} */
       let stop = null;
       let stopS = -Infinity;
-      for (const sl of map.stopLines) {
-        if (!sl.laneIds.includes(lane.id)) continue;
+      for (const sl of stopsByLane.get(lane.id) ?? []) {
         const s = stopLineS(lane.centerline, sl.segment);
         if (s > stopS) {
           stop = sl;
           stopS = s;
         }
       }
-      const signalIndex = stop && stop.control === 'signal' ? map.signals.findIndex((s) => s.id === stop.signalId) : -1;
+      const signalIndex = stop && stop.control === 'signal' ? (signalIndexOf.get(stop.signalId ?? '') ?? -1) : -1;
       edgeIndex.set(lane.id, edges.length);
       edges.push({
         index: edges.length,
@@ -528,7 +603,7 @@ export function buildLaneGraph(map, params, sweep, speedDefaults = []) {
       turn: c.turn,
       fromEdge,
       toEdge,
-      junctionIndex: map.junctions.findIndex((j) => j.id === c.junctionId),
+      junctionIndex: junctionIndexOf.get(c.junctionId) ?? -1,
       siblings: [],
       conflicts: [],
       clearS: 0,

@@ -2,7 +2,8 @@
  * Traffic parameters contract: driver and vehicle values shared by every map, compiled once from
  * `data/traffic/params.yaml` to `src/generated/traffic-params.json` by `npm run build:traffic` and
  * passed to `createTraffic(map, params, runSeed)`. Per-map values (seed, density, mix, sources,
- * sinks) live in `GameMap.traffic`, never here.
+ * sinks) live in `GameMap.traffic`, never here. The one exception is `endless`: the endless map has
+ * no source file, so the values it derives its `GameMap.traffic` from live here.
  *
  * The YAML keeps a `paramBasis` entry beside every number (`design`, or `{sourced: <source id>}`)
  * and a `sources` table; the compiled JSON drops both, so this typedef holds values only.
@@ -136,6 +137,18 @@ import { LEGAL_CLASSES } from './vehicle.js';
  */
 
 /**
+ * Values the traffic variant of the endless map derives its `GameMap.traffic` from
+ * (`src/world/endless/traffic.js`).
+ * @typedef {object} EndlessTrafficParams
+ * @property {number} densityPerKm Agents per lane-kilometre on every road.
+ * @property {[number, number]} spawnRingM Inner and outer ring spawner radius; the outer one is cut
+ *   to what the window always holds around the ego.
+ * @property {number} sourceFreeSpeedKmh A window-edge source emits `densityPerKm × this` agents per
+ *   hour.
+ * @property {Record<string, number>} mix Model shares of new agents by model key, summing to 1.
+ */
+
+/**
  * @typedef {object} TrafficParams
  * @property {Record<TrafficClass, ClassParams>} classes One row per class.
  * @property {Record<string, ModelParams>} models Models by key; `GameMap.traffic.mix` names them.
@@ -163,6 +176,8 @@ import { LEGAL_CLASSES } from './vehicle.js';
  * @property {number} viewRangeM Range of the ego's view cone.
  * @property {number} spawnClearM Extra clearance a new agent needs from agents around it.
  * @property {number} spawnEgoMarginM Margin around the ego footprint inside which no agent spawns.
+ * @property {EndlessTrafficParams} [endless] Traffic of the endless map; without it the endless
+ *   map runs without traffic.
  */
 
 /** @type {readonly TrafficClass[]} */
@@ -332,6 +347,29 @@ function sumsToOne(c, sum, path) {
 }
 
 /**
+ * @param {Checker} c Checker.
+ * @param {UntrustedJson} e `endless` section (an object).
+ * @param {UntrustedJson} models `models` section, possibly invalid.
+ * @returns {void}
+ */
+function checkEndless(c, e, models) {
+  numbers(c, e, ['densityPerKm', 'sourceFreeSpeedKmh'], 'endless', ['spawnRingM', 'mix']);
+  range(c, e.spawnRingM, 'endless.spawnRingM');
+  if (Array.isArray(e.spawnRingM) && e.spawnRingM[1] === e.spawnRingM[0]) c.fail('endless.spawnRingM', 'the outer radius must exceed the inner one');
+  if (!c.object(e.mix, 'endless.mix')) return;
+  const keys = Object.keys(e.mix);
+  if (keys.length === 0) c.fail('endless.mix', 'expected at least one model');
+  let sum = 0;
+  let ok = true;
+  for (const k of keys) {
+    if (c.number(e.mix[k], `endless.mix.${k}`, { min: 0 })) sum += e.mix[k];
+    else ok = false;
+    if (models !== null && typeof models === 'object' && !(k in models)) c.fail(`endless.mix.${k}`, 'unknown model');
+  }
+  if (ok && keys.length > 0) sumsToOne(c, sum, 'endless.mix');
+}
+
+/**
  * Lists every problem of compiled traffic parameters; empty when valid.
  * @param {unknown} params Candidate parameters.
  * @returns {string[]} Problems.
@@ -350,6 +388,7 @@ export function checkTrafficParams(params) {
     'behaviour',
     'incidentBand',
     'speedDefaults',
+    'endless',
   ];
   numbers(c, p, TOP_SCALARS, 'params', sections);
   if (Number.isFinite(p.maxMirrored) && !Number.isInteger(p.maxMirrored)) c.fail('params.maxMirrored', 'expected an integer');
@@ -443,6 +482,7 @@ export function checkTrafficParams(params) {
     numbers(c, p.incidentBand, ['minPerMin', 'maxPerMin'], 'incidentBand');
     if (p.incidentBand.maxPerMin < p.incidentBand.minPerMin) c.fail('incidentBand', 'maxPerMin is below minPerMin');
   }
+  if (p.endless !== undefined && c.object(p.endless, 'endless')) checkEndless(c, p.endless, p.models);
   if (c.array(p.speedDefaults, 'speedDefaults')) {
     /** @type {Set<string>} */
     const seen = new Set();

@@ -424,6 +424,23 @@ incidentBand:
   maxPerMin: 1.0
   paramBasis: { minPerMin: design, maxPerMin: design }
 
+# Traffic variant of the endless map (src/world/endless/traffic.js), which has no source.yaml.
+# Density between the light tutorials (10) and osm-pasteur (30): each chunk is a junction with
+# 764 m of lanes, so a 300 m ring holds about 80 agents, close to osm-pasteur's 85. The outer ring
+# radius is the 300 m far plane, so the ring fills everything the player can see; the window map
+# cuts it to what it always holds around the ego (380 m with 5 x 5 chunks). Window-edge sources
+# emit at the map build's source free speed, 25 km/h. Mix as on every map with traffic.
+endless:
+  densityPerKm: 15
+  spawnRingM: [60, 300]
+  sourceFreeSpeedKmh: 25
+  mix: { motorbike: 0.75, car: 0.12, taxi: 0.06, bus: 0.02, truck: 0.05 }
+  paramBasis:
+    densityPerKm: design
+    spawnRingM: design
+    sourceFreeSpeedKmh: design
+    mix: design
+
 mirrorRadiusM: 30
 maxMirrored: 24
 strikerShare: 0.65

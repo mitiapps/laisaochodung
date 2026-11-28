@@ -1,8 +1,13 @@
 /**
  * The input mixer: the keyboard (`KEY_BINDINGS`) and the on-screen controls feed one held set and
  * one press path. Held actions become ramped analogue values, `press` actions become edge commands
- * delivered once by the next `sample()`, and the pause and camera actions are handled outside the
- * sim step through `onPause` and `onCamera`, so they keep working while the run is paused.
+ * delivered once by the next `sample()`, and the pause, camera and free-look actions are handled
+ * outside the sim step through `onPause`, `onCamera` and `onLook`, so they keep working while the
+ * run is paused.
+ *
+ * - `look` (C) is a hold reported through `onLook(true)` when some source starts holding it and
+ *   `onLook(false)` when the last one lets go, including on blur, a hidden tab, disabling and
+ *   dispose. It never reaches `ControlInput`.
  *
  * - Holds are kept per source, a key code or the on-screen control of an action, and an action is
  *   held while any source holds it, so a key and a finger on the same action release correctly.
@@ -90,6 +95,8 @@ function bindingFor(action, mode) {
  * @property {() => void} [onPause] Called on a pause press while input is enabled.
  * @property {() => void} [onCamera] Called on a camera press while input is enabled, running or
  *   paused.
+ * @property {(held: boolean) => void} [onLook] Called when the free-look hold starts (true) and ends
+ *   (false), running or paused.
  * @property {number} [combinedRearPerGrip] Motorbike: the rear brake the brake action adds, per unit
  *   of surface grip, next to the front brake. 0 (default) keeps the brakes separate.
  */
@@ -114,7 +121,7 @@ function bindingFor(action, mode) {
  * @param {InputOptions} options Options.
  * @returns {Input} Input.
  */
-export function createInput({ legalClass, surfaceGrip, target, visibility, onPause, onCamera, combinedRearPerGrip = 0 }) {
+export function createInput({ legalClass, surfaceGrip, target, visibility, onPause, onCamera, onLook, combinedRearPerGrip = 0 }) {
   if (!Number.isFinite(surfaceGrip) || surfaceGrip <= 0) throw new RangeError('createInput needs a positive surfaceGrip');
   if (!Number.isFinite(combinedRearPerGrip) || combinedRearPerGrip < 0) throw new RangeError('createInput needs a combinedRearPerGrip ≥ 0');
   const motorbike = legalClass !== 'car';
@@ -132,6 +139,8 @@ export function createInput({ legalClass, surfaceGrip, target, visibility, onPau
   let steerOverride = null;
   let enabled = false;
   let driving = false;
+  /** Free-look hold last reported through `onLook`. */
+  let looking = false;
 
   /**
    * @param {ControlAction} action Action.
@@ -143,10 +152,19 @@ export function createInput({ legalClass, surfaceGrip, target, visibility, onPau
     return false;
   };
 
+  /** Reports a change of the free-look hold. */
+  const syncLook = () => {
+    const now = held('look');
+    if (now === looking) return;
+    looking = now;
+    onLook?.(now);
+  };
+
   const releaseAll = () => {
     heldCodes.clear();
     heldControls.clear();
     steerOverride = null;
+    syncLook();
   };
 
   /** @param {ControlAction} action Pressed action. */
@@ -175,8 +193,10 @@ export function createInput({ legalClass, surfaceGrip, target, visibility, onPau
     const binding = BINDING_BY_CODE.get(e.code);
     if (!binding || !enabled) return;
     e.preventDefault();
-    if (binding.mode === 'hold') heldCodes.add(e.code);
-    else if (!e.repeat) firePress(binding.action);
+    if (binding.mode === 'hold') {
+      heldCodes.add(e.code);
+      syncLook();
+    } else if (!e.repeat) firePress(binding.action);
   };
 
   /** @param {Event} ev Key event. */
@@ -185,6 +205,7 @@ export function createInput({ legalClass, surfaceGrip, target, visibility, onPau
     const binding = BINDING_BY_CODE.get(e.code);
     if (!binding) return;
     heldCodes.delete(e.code);
+    syncLook();
     if (enabled) e.preventDefault();
   };
 
@@ -237,6 +258,7 @@ export function createInput({ legalClass, surfaceGrip, target, visibility, onPau
       const binding = bindingFor(action, 'hold');
       if (!on) heldControls.delete(binding.action);
       else if (enabled) heldControls.add(binding.action);
+      syncLook();
     },
     press(action) {
       const binding = bindingFor(action, 'press');

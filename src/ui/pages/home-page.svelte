@@ -64,7 +64,13 @@
 
   const chosenVehicle = $derived(vehicleId ?? vehicles[0]?.id ?? null);
   const chosenMap = $derived(mapId ?? (maps.status === 'ready' ? (maps.entries[0]?.id ?? null) : null));
-  const startHref = $derived(chosenVehicle && chosenMap ? playHref(chosenMap, chosenVehicle, mode) : null);
+  /** The endless map plays in Lái tự do only, so the mode picker shows that while it is chosen. */
+  const freeOnly = $derived(maps.status === 'ready' && maps.entries.some((m) => m.id === chosenMap && m.kind === 'endless'));
+  const runMode = $derived(freeOnly ? 'free' : mode);
+  const startHref = $derived(chosenVehicle && chosenMap ? playHref(chosenMap, chosenVehicle, runMode) : null);
+
+  /** Badge of each map kind. */
+  const KIND_NAMES = /** @type {const} */ ({ tutorial: 'bài tập', osm: 'bản đồ mô phỏng', endless: 'phố vô tận' });
 </script>
 
 <PageShell>
@@ -183,10 +189,10 @@
                 data-testid="map-{entry.id}"
               />
               <span class="flex-1">{entry.name.vi}</span>
-              <span class="text-xs text-stone-600">{formatDistance(entry.lengthM)}</span>
-              <span class="rounded bg-stone-100 px-2 py-0.5 text-xs text-stone-700">
-                {entry.kind === 'osm' ? 'bản đồ mô phỏng' : 'bài tập'}
-              </span>
+              {#if entry.kind !== 'endless'}
+                <span class="text-xs text-stone-600">{formatDistance(entry.lengthM)}</span>
+              {/if}
+              <span class="rounded bg-stone-100 px-2 py-0.5 text-xs text-stone-700">{KIND_NAMES[entry.kind]}</span>
             </label>
           {/each}
         </div>
@@ -198,17 +204,21 @@
     <h2 class="mb-3 text-xl font-semibold">Chế độ</h2>
     <div class="grid gap-2 md:grid-cols-2" role="radiogroup" aria-label="Chế độ">
       {#each MODES as option (option.id)}
+        {@const locked = freeOnly && option.id !== 'free'}
         <label
-          class="flex cursor-pointer items-center gap-3 rounded-lg border p-3 {mode === option.id
+          class="flex items-center gap-3 rounded-lg border p-3 {runMode === option.id
             ? 'border-police-500 bg-police-50'
-            : 'border-stone-300 bg-white hover:border-police-300'}"
+            : locked
+              ? 'cursor-not-allowed border-stone-200 bg-stone-50 text-stone-500'
+              : 'cursor-pointer border-stone-300 bg-white hover:border-police-300'}"
         >
           <input
             class="accent-police-600"
             type="radio"
             name="run-mode"
             value={option.id}
-            checked={mode === option.id}
+            checked={runMode === option.id}
+            disabled={locked}
             onchange={() => (mode = option.id)}
             data-testid="mode-{option.id}"
           />
@@ -219,6 +229,9 @@
         </label>
       {/each}
     </div>
+    {#if freeOnly}
+      <p class="mt-2 text-sm text-stone-600" data-testid="mode-free-only">Phố vô tận chỉ có chế độ Lái tự do.</p>
+    {/if}
   </section>
 
   <div class="mt-6">

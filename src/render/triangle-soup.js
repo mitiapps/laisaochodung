@@ -188,11 +188,13 @@ export class TriangleSoup {
    * @param {Vec2[]} polygon Ring of `[x, z]`.
    * @param {number} y0 Bottom.
    * @param {number} y1 Top.
+   * @param {((a: Vec2, b: Vec2) => boolean) | null} [skip] Edges to leave without a wall.
    */
-  addWalls(polygon, y0, y1) {
+  addWalls(polygon, y0, y1, skip = null) {
     for (let i = 0; i < polygon.length; i += 1) {
       const n = outwardNormal(polygon, i);
-      if (n) this.addWallSegment(polygon[i], polygon[(i + 1) % polygon.length], y0, y1, n);
+      const b = polygon[(i + 1) % polygon.length];
+      if (n && !skip?.(polygon[i], b)) this.addWallSegment(polygon[i], b, y0, y1, n);
     }
   }
 

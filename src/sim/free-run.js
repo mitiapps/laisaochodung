@@ -104,7 +104,8 @@ function blockerOf(ring) {
  * `clearance`, a point where the ego footprint (grown by `RESET_CLEARANCE_M`) would overlap an
  * obstacle or a scripted actor is skipped: the pose slides along that lane, alternately ahead and
  * behind in `RESET_SLIDE_STEP_M` steps, until it is clear; failing that the next nearest lanes are
- * tried the same way, and failing every lane the route start.
+ * tried the same way, and failing every lane the route start (on the endless map, whose start may
+ * be unloaded, the nearest lane point).
  * @param {GameMap} map Map.
  * @param {{x: number, z: number}} p Point.
  * @param {ResetClearance} [clearance] Ego size and scripted actor poses to keep clear of.
@@ -163,5 +164,7 @@ export function nearestLanePose(map, p, clearance) {
       }
     }
   }
+  // The endless map's route start may lie far outside the loaded window, over no ground.
+  if (map.kind === 'endless') return poseAt(lanes[0].centerline, lanes[0].s);
   return { pos: { ...map.route.start.pos }, heading: map.route.start.heading };
 }

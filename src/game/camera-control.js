@@ -2,12 +2,21 @@
  * The camera mode of the game: one control shared by the key, the HUD button and the home-page
  * chooser. It keeps the mode in storage and passes it to the renderer of the current run. The mode
  * is a view choice only; it never passes through the session, a frame, the scorer or the HUD state.
+ *
+ * It also owns free-look: the C key (through `src/game/free-look.js`) and a drag on empty HUD space
+ * feed it pixel movements by source, and it forwards them to the renderer as angles, held while
+ * any source holds. While the key holds, a drag only holds and does not turn the view, so a mouse
+ * drag with C down does not count twice. Free-look is not stored.
  */
 
 import { CAMERA_MODES } from '../contracts/controls.js';
 
 /** @typedef {import('../contracts/controls.js').CameraMode} CameraMode */
-/** @typedef {Pick<import('../contracts/modules.js').Renderer, 'setCameraMode'>} CameraTarget */
+/** @typedef {Pick<import('../contracts/modules.js').Renderer, 'setCameraMode' | 'look'>} CameraTarget */
+/** @typedef {'key' | 'drag'} LookSource */
+
+/** Radians the view turns per CSS pixel of mouse or finger movement. */
+export const LOOK_RAD_PER_PX = 0.005;
 
 /**
  * @typedef {object} CameraControl
@@ -19,6 +28,9 @@ import { CAMERA_MODES } from '../contracts/controls.js';
  *   current mode at once; null detaches it.
  * @property {(fn: (mode: CameraMode) => void) => () => void} subscribe Called with the mode now and
  *   on every change; returns an unsubscribe function.
+ * @property {(move: {dx?: number, dy?: number, held: boolean}, source: LookSource) => void} look
+ *   Free-look from one source: `dx`, `dy` in CSS pixels (right and down positive; moving right turns
+ *   the view right, moving down tilts it down), `held` whether that source still holds.
  */
 
 /**
@@ -43,6 +55,8 @@ export function createCameraControl({ store }) {
   let renderer = null;
   /** @type {Set<(mode: CameraMode) => void>} */
   const listeners = new Set();
+  /** @type {Set<LookSource>} Free-look sources holding now. */
+  const lookers = new Set();
 
   /** @param {CameraMode} next Mode. */
   const set = (next) => {
@@ -72,6 +86,14 @@ export function createCameraControl({ store }) {
       return () => {
         listeners.delete(fn);
       };
+    },
+    look({ dx = 0, dy = 0, held }, source) {
+      if (source !== 'key' && source !== 'drag') throw new RangeError(`Unknown look source "${String(source)}"`);
+      if (!Number.isFinite(dx) || !Number.isFinite(dy)) throw new RangeError('look needs finite pixel movements');
+      const moves = !(source === 'drag' && lookers.has('key'));
+      if (held) lookers.add(source);
+      else lookers.delete(source);
+      renderer?.look?.({ dyaw: moves ? -dx * LOOK_RAD_PER_PX : 0, dpitch: moves ? dy * LOOK_RAD_PER_PX : 0, held: lookers.size > 0 });
     },
   };
 }

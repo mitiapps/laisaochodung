@@ -5,6 +5,7 @@
  */
 
 import vehiclesJson from '../../../data/vehicles/vehicles.json';
+import { MAP_KINDS } from '../../contracts/map.js';
 import { isHttpsUrl } from '../../config/site.js';
 
 /** @typedef {import('../../contracts/catalog.js').MapIndexEntry} MapIndexEntry */
@@ -55,7 +56,7 @@ export function parseMapIndex(json) {
       !isObject(entry) ||
       !isText(entry.id) ||
       !isLocalText(entry.name) ||
-      (entry.kind !== 'tutorial' && entry.kind !== 'osm') ||
+      !MAP_KINDS.includes(/** @type {string} */ (entry.kind)) ||
       typeof entry.lengthM !== 'number' ||
       !(entry.lengthM >= 0) ||
       (entry.attribution !== undefined && !isText(entry.attribution))

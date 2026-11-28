@@ -31,7 +31,7 @@ import { daylight, headingToYaw } from '../math.js';
 import { localToWorld } from '../triangle-soup.js';
 import { range } from '../../world/random.js';
 import { buildCables } from './cables.js';
-import { ChunkedSoups } from './chunks.js';
+import { ChunkedSoups, drain } from './chunks.js';
 import { buildCivic } from './civic.js';
 import { layoutBuilding, sceneryStream } from './lots.js';
 import { LAMP_HEAD, PROP_KINDS, buildPropLayer, propInstances } from './props.js';
@@ -57,6 +57,22 @@ import { buildTower } from './tower.js';
  * @typedef {object} Scenery
  * @property {Group} group Everything the scenery draws.
  * @property {() => void} dispose Free geometries, materials and textures.
+ */
+
+/**
+ * Where an endless chunk's props go: pooled layers shared by every chunk, which hand out slots.
+ * @typedef {object} PropSink
+ * @property {(key: PropModelKey, instances: import('./props.js').PropInstance[], material: import('three').Material, model: PropModel | undefined) => () => void} add
+ *   Places instances of a kind; returns the call that takes them away again.
+ */
+
+/**
+ * @typedef {object} SceneryOptions
+ * @property {boolean} [lambert] The low-cost materials of a software rasteriser; false by default.
+ * @property {import('../shared-resources.js').SharedResources} [shared] Shared materials and
+ *   textures; the build then leaves them alone on `dispose`.
+ * @property {PropSink} [props] Pooled prop layers; without it the props get layers of their own.
+ * @property {string} [soupChunk] Merge the buildings into this one chunk instead of `CHUNK_M` cells.
  */
 
 /** First stream index of props, above any building index. */
@@ -145,37 +161,106 @@ function createGlowTexture() {
 }
 
 /**
- * Builds the scenery of a map.
+ * Frees a scenery material set.
+ * @param {{materials: Record<string, import('three').Material>, textures: import('three').Texture[]}} set Materials and textures.
+ */
+function freeMaterials({ materials, textures }) {
+  for (const m of Object.values(materials)) m.dispose();
+  for (const t of textures) t.dispose();
+}
+
+/**
+ * Builds the scenery of a map. Cables link power poles on tutorial maps and on endless chunks,
+ * which are cut from tutorial-style tiles.
  * @param {GameMap} map Map.
  * @param {SceneryKit} [kit] Optional models.
- * @param {{lambert?: boolean}} [options] `lambert`: the low-cost materials of a software
- *   rasteriser; false by default.
+ * @param {SceneryOptions} [options] Options.
  * @returns {Scenery} Scenery.
  */
-export function buildScenery(map, kit = {}, { lambert = false } = {}) {
+export function buildScenery(map, kit = {}, options = {}) {
+  return drain(sceneryJob(map, kit, options));
+}
+
+/**
+ * `buildScenery` in steps: yields after each building and after each merged mesh, the costly
+ * parts, so an endless chunk can be built over several frames. The props, cables and glow come in
+ * the last step, so prop slots are taken only by a build that finishes. A job stopped early
+ * (`return()`) frees the meshes it made.
+ * @param {GameMap} map Map.
+ * @param {SceneryKit} [kit] Optional models.
+ * @param {SceneryOptions} [options] Options.
+ * @yields {void} After each building and each merged mesh.
+ * @returns {Generator<void, Scenery, void>} Steps, returning the scenery.
+ */
+export function* sceneryJob(map, kit = {}, { lambert = false, shared, props: sink, soupChunk } = {}) {
   const night = 1 - daylight(map.environment.startClockMin);
-  const { materials, textures } = createMaterials(night, lambert);
+  const set = shared
+    ? shared.get(`scenery-materials:${lambert ? 'lambert' : 'standard'}`, () => createMaterials(night, lambert), freeMaterials)
+    : createMaterials(night, lambert);
+  const { materials } = set;
   const group = new Group();
   group.name = 'scenery';
-
-  // Buildings.
-  const soups = new ChunkedSoups();
-  /** @type {AwningInstance[]} */
-  const awnings = [];
-  map.obstacles
-    .filter((o) => o.kind === 'building')
-    .forEach((building, index) => {
+  /** @type {import('three').Mesh[]} */
+  const chunkMeshes = [];
+  let finished = false;
+  try {
+    // Buildings.
+    const soups = new ChunkedSoups(soupChunk ?? null);
+    /** @type {AwningInstance[]} */
+    const awnings = [];
+    const buildings = map.obstacles.filter((o) => o.kind === 'building');
+    for (const [index, building] of buildings.entries()) {
       const layout = layoutBuilding(map, building, index);
       if (layout.use === 'shophouse') awnings.push(...buildShophouseRow(layout, soups));
       else if (layout.use === 'tower') buildTower(layout, soups);
       else buildCivic(layout, soups);
-    });
-  const chunkMeshes = soups.build(group, materials);
+      yield;
+    }
+    yield* soups.buildSteps(group, materials, chunkMeshes);
+    const scenery = finishScenery(map, kit, { group, materials, set, chunkMeshes, awnings, night, lambert, shared, sink });
+    finished = true;
+    return scenery;
+  } finally {
+    if (!finished) {
+      for (const m of chunkMeshes) m.geometry.dispose();
+      if (!shared) freeMaterials(set);
+    }
+  }
+}
+
+/**
+ * The last, cheap part of a scenery build: props, awnings, cables and lamp glow.
+ * @param {GameMap} map Map.
+ * @param {SceneryKit} kit Optional models.
+ * @param {object} parts What the build made so far.
+ * @param {Group} parts.group Scenery group.
+ * @param {Record<string, import('three').Material>} parts.materials Materials by key.
+ * @param {{materials: Record<string, import('three').Material>, textures: import('three').Texture[]}} parts.set Material set.
+ * @param {import('three').Mesh[]} parts.chunkMeshes Merged building meshes.
+ * @param {AwningInstance[]} parts.awnings Awnings of the shophouse rows.
+ * @param {number} parts.night Night factor.
+ * @param {boolean} parts.lambert Low-cost materials.
+ * @param {import('../shared-resources.js').SharedResources | undefined} parts.shared Shared resources.
+ * @param {PropSink | undefined} parts.sink Pooled prop layers.
+ * @returns {Scenery} Scenery.
+ */
+function finishScenery(map, kit, { group, materials, set, chunkMeshes, awnings, night, lambert, shared, sink }) {
 
   // Props, one instanced layer per kind present, then awnings.
   const props = map.props ?? [];
   /** @type {PropLayer[]} */
   const layers = [];
+  /** @type {(() => void)[]} */
+  const releases = [];
+  /**
+   * Places one kind's instances in a layer of their own, or in the pooled sink.
+   * @param {PropModelKey} key Kind key.
+   * @param {import('./props.js').PropInstance[]} instances Placements.
+   */
+  const place = (key, instances) => {
+    if (sink) releases.push(sink.add(key, instances, materials.prop, models[key]));
+    else layers.push(buildPropLayer(group, key, instances, materials.prop, models[key], { lambert }));
+  };
   const models = kit.propModels ?? {};
   for (const kind of PROP_KINDS) {
     const ofKind = props.filter((p) => p.kind === kind);
@@ -186,7 +271,7 @@ export function buildScenery(map, kit = {}, { lambert = false } = {}) {
       (i) => (kind === 'tree' ? range(rngs[i], 0.8, 1.25) : 1),
       (i) => (kind === 'tree' ? greenTint(range(rngs[i], 0, 1)) : 0xffffff),
     );
-    layers.push(buildPropLayer(group, kind, instances, materials.prop, models[kind], { lambert }));
+    place(kind, instances);
   }
   if (awnings.length > 0) {
     const instances = awnings.map((a) => ({
@@ -197,12 +282,12 @@ export function buildScenery(map, kit = {}, { lambert = false } = {}) {
       scale: /** @type {[number, number, number]} */ ([a.width, 1, 1]),
       tint: a.color,
     }));
-    layers.push(buildPropLayer(group, 'awning', instances, materials.prop, models.awning, { lambert }));
+    place('awning', instances);
   }
 
   // Cables between power poles, tutorials only.
   const cables =
-    map.kind === 'tutorial'
+    map.kind === 'tutorial' || map.kind === 'endless'
       ? buildCables(
           props.filter((p) => p.kind === 'power-pole'),
           sceneryStream(map.id, CABLE_STREAM),
@@ -233,10 +318,10 @@ export function buildScenery(map, kit = {}, { lambert = false } = {}) {
     dispose() {
       for (const m of chunkMeshes) m.geometry.dispose();
       for (const l of layers) l.dispose();
+      for (const release of releases) release();
       cables?.geometry.dispose();
       glow?.geometry.dispose();
-      for (const m of Object.values(materials)) m.dispose();
-      for (const t of textures) t.dispose();
+      if (!shared) freeMaterials(set);
     },
   };
 }

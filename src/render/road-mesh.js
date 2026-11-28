@@ -26,6 +26,7 @@ import {
   stopLineQuads,
   stopWordQuads,
 } from './markings.js';
+import { resourceGetter } from './shared-resources.js';
 import { TriangleSoup, outwardNormal } from './triangle-soup.js';
 
 /** @typedef {import('../contracts/map.js').GameMap} GameMap */
@@ -120,11 +121,42 @@ export function mapBounds(map) {
 }
 
 /**
+ * @typedef {object} RoadMeshOptions
+ * @property {import('./shared-resources.js').SharedResources} [shared] Shared materials; the
+ *   build then leaves them alone on `dispose`.
+ * @property {{minX: number, maxX: number, minZ: number, maxZ: number}} [ground] Ground exactly
+ *   over this rectangle (an endless chunk's square, so neighbouring grounds never overlap) instead
+ *   of the map bounds plus a margin.
+ * @property {(a: Vec2, b: Vec2) => boolean} [seamEdge] Pavement edges that run on into the next
+ *   chunk: they get no kerb wall and no kerb stone.
+ */
+
+/**
+ * The material of one static key.
+ * @param {string} key Material key.
+ * @param {CanvasTexture | null} slabs Pavement texture, or null without a DOM.
+ * @returns {MeshStandardMaterial} Material.
+ */
+export function roadMaterial(key, slabs) {
+  const paint = key === 'white' || key === 'yellow';
+  return new MeshStandardMaterial({
+    color: new Color(slabs && key === 'pavement' ? 0xffffff : (COLORS[/** @type {keyof typeof COLORS} */ (key)] ?? 0x888888)),
+    map: key === 'pavement' ? slabs : null,
+    roughness: paint ? 0.6 : 0.9,
+    metalness: 0,
+    polygonOffset: paint,
+    polygonOffsetFactor: paint ? -2 : 0,
+    polygonOffsetUnits: paint ? -2 : 0,
+  });
+}
+
+/**
  * Builds the static meshes of a map.
  * @param {GameMap} map Map.
+ * @param {RoadMeshOptions} [options] Options.
  * @returns {RoadMeshes} Meshes.
  */
-export function buildRoadMeshes(map) {
+export function buildRoadMeshes(map, { shared, ground, seamEdge } = {}) {
   /** @type {Record<string, TriangleSoup>} */
   const soups = {};
   /**
@@ -133,11 +165,15 @@ export function buildRoadMeshes(map) {
    */
   const soup = (key) => (soups[key] ??= new TriangleSoup());
 
-  const b = mapBounds(map);
-  soup('ground').addGroundQuads(
-    groundTiles(b.minX - GROUND_MARGIN_M, b.minZ - GROUND_MARGIN_M, b.maxX + GROUND_MARGIN_M, b.maxZ + GROUND_MARGIN_M),
-    LAYER_Y.ground,
-  );
+  if (ground) {
+    soup('ground').addGroundQuads(groundTiles(ground.minX, ground.minZ, ground.maxX, ground.maxZ), LAYER_Y.ground);
+  } else {
+    const b = mapBounds(map);
+    soup('ground').addGroundQuads(
+      groundTiles(b.minX - GROUND_MARGIN_M, b.minZ - GROUND_MARGIN_M, b.maxX + GROUND_MARGIN_M, b.maxZ + GROUND_MARGIN_M),
+      LAYER_Y.ground,
+    );
+  }
 
   const cuts = lineCuts(map);
   /** @type {Map<string, Lane>} */
@@ -174,35 +210,26 @@ export function buildRoadMeshes(map) {
 
   for (const p of map.pavements) {
     soup('pavement').addGroundPolygon(p.polygon, LAYER_Y.pavement, PAVEMENT_TILE_M);
-    soup('kerb').addWalls(p.polygon, LAYER_Y.ground, LAYER_Y.pavement);
-    addKerbStones(soup('kerb'), p.polygon);
+    soup('kerb').addWalls(p.polygon, LAYER_Y.ground, LAYER_Y.pavement, seamEdge);
+    addKerbStones(soup('kerb'), p.polygon, seamEdge);
   }
   for (const o of map.obstacles) if (o.kind !== 'building') soup(o.kind).addPrism(o.footprint, o.height);
 
   const group = new Group();
   group.name = 'map-static';
-  /** @type {MeshStandardMaterial[]} */
-  const materials = [];
+  /** @type {(() => void)[]} */
+  const owned = [];
+  const resource = resourceGetter(shared, owned);
   /** @type {Record<string, number>} */
   const triangles = {};
   /** @type {MeshStandardMaterial | null} */
   let asphalt = null;
-  const slabs = createPavementTexture();
+  const slabs = resource('road:slabs', createPavementTexture);
   for (const [key, s] of Object.entries(soups)) {
     const geometry = s.toGeometry();
     if (!geometry) continue;
-    const paint = key === 'white' || key === 'yellow';
-    const material = new MeshStandardMaterial({
-      color: new Color(slabs && key === 'pavement' ? 0xffffff : (COLORS[/** @type {keyof typeof COLORS} */ (key)] ?? 0x888888)),
-      map: key === 'pavement' ? slabs : null,
-      roughness: paint ? 0.6 : 0.9,
-      metalness: 0,
-      polygonOffset: paint,
-      polygonOffsetFactor: paint ? -2 : 0,
-      polygonOffsetUnits: paint ? -2 : 0,
-    });
+    const material = resource(`road:${key}`, () => roadMaterial(key, slabs));
     if (key === 'asphalt') asphalt = material;
-    materials.push(material);
     const mesh = new Mesh(geometry, material);
     mesh.name = `static-${key}`;
     mesh.matrixAutoUpdate = false;
@@ -213,14 +240,13 @@ export function buildRoadMeshes(map) {
 
   return {
     group,
-    asphalt: asphalt ?? new MeshStandardMaterial({ color: COLORS.asphalt }),
+    asphalt: asphalt ?? resource('road:asphalt', () => roadMaterial('asphalt', slabs)),
     triangles,
     dispose() {
       group.traverse((o) => {
         if (o instanceof Mesh) o.geometry.dispose();
       });
-      for (const m of materials) m.dispose();
-      slabs?.dispose();
+      for (const free of owned) free();
     },
   };
 }
@@ -229,14 +255,16 @@ export function buildRoadMeshes(map) {
  * Lighter kerb-stone strip just inside every pavement edge, a hair above the pavement surface.
  * @param {TriangleSoup} soup Kerb soup.
  * @param {Vec2[]} polygon Pavement ring.
+ * @param {((a: Vec2, b: Vec2) => boolean) | null} [skip] Edges to leave without a stone.
  */
-export function addKerbStones(soup, polygon) {
+export function addKerbStones(soup, polygon, skip = null) {
   const y = LAYER_Y.pavement + 0.002;
   for (let i = 0; i < polygon.length; i += 1) {
     const n = outwardNormal(polygon, i);
     if (!n) continue;
     const a = polygon[i];
     const b = polygon[(i + 1) % polygon.length];
+    if (skip?.(a, b)) continue;
     const w = KERB_STONE_M;
     soup.addQuad(
       [a[0], y, a[1]],

@@ -10,6 +10,10 @@
 /** @typedef {import('./score.js').Breach} Breach */
 /** @typedef {import('./score.js').ScoreContext} ScoreContext */
 /** @typedef {import('./score.js').ScoreReport} ScoreReport */
+/**
+ * One chunk of an endless window map, placed from a tile (`src/world/endless/chunk.js`).
+ * @typedef {import('../world/endless/chunk.js').EndlessChunk} EndlessChunk
+ */
 
 /**
  * Result of one scorer step.
@@ -78,6 +82,11 @@
  * @property {() => number | null} [trafficMs] Wall time the last step spent in the world step
  *   (scripted actors and traffic) and the traffic mirror, by `SimOptions.now`; null without that
  *   clock or before the first step (diagnostics, never part of a frame).
+ * @property {(added: EndlessChunk[], removed: string[]) => void} [applyChunks] Endless maps only
+ *   (`map.kind === 'endless'`): mirror a window change the caller already made to the map
+ *   (`applyToWindowMap`): drop the static colliders of the removed chunk keys, build those of the
+ *   added chunks and, with traffic running, move the traffic onto the new window. Call it between
+ *   steps. Throws on any other map.
  */
 
 /**
@@ -115,6 +124,22 @@
  * @property {(mode: import('./controls.js').CameraMode) => void} [setCameraMode] Switch the camera;
  *   redraws the last frame at once when one was drawn, so a switch while paused shows. Does nothing
  *   after `dispose`.
+ * @property {(added: EndlessChunk[], removed: string[]) => void} [applyChunks] Endless maps only:
+ *   mirror a window change: unload the removed chunk keys at once and queue the added chunks, built
+ *   over the next frames within a time budget. Does nothing after `dispose`; throws on any other map.
+ * @property {(input: LookInput) => void} [look] Free-look: turn the view around the vehicle by the
+ *   given angles while `held`; once released the view eases back behind the vehicle. View-only, like
+ *   the camera mode: it never reaches a frame, the scorer, the HUD state or the replay. While no
+ *   frame is being rendered (paused) it redraws the last frame itself. Does nothing after `dispose`.
+ */
+
+/**
+ * One free-look update. Positive `dyaw` turns the view to the left, positive `dpitch` tilts it down
+ * (the chase camera rises over the vehicle).
+ * @typedef {object} LookInput
+ * @property {number} [dyaw] Yaw change in radians.
+ * @property {number} [dpitch] Pitch change in radians.
+ * @property {boolean} held Whether free-look is held; false lets the view ease back.
  */
 
 /**

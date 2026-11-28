@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { KEY_BINDINGS } from '../contracts/controls.js';
+import { KEY_BINDINGS, neutralInput } from '../contracts/controls.js';
 import { DT } from '../contracts/units.js';
 import { SCOOTER_FRONT_BRAKE_PER_GRIP, STEER_RETURN_S, THROTTLE_RAMP_S, createInput } from './input.js';
 
@@ -257,6 +257,7 @@ describe('createInput on-screen controls', () => {
     ['steerRight', 10],
     ['horn', 3],
     ['flash', 3],
+    ['look', 3],
   ]);
 
   it('hold and press give the same inputs as the keys, for every action', () => {
@@ -378,5 +379,68 @@ describe('createInput on-screen controls', () => {
     car.input.hold('brake', true);
     expect(car.input.sample()).toMatchObject({ brakeFront: 1, brakeRear: 0 });
     expect(() => createInput({ legalClass: 'motorbike', surfaceGrip: 1, target: new EventTarget(), combinedRearPerGrip: -1 })).toThrow(RangeError);
+  });
+});
+
+describe('createInput free-look', () => {
+  /**
+   * @param {Partial<import('./input.js').InputOptions>} [options] Options.
+   * @returns {{input: import('./input.js').Input, target: EventTarget, visibility: {visibilityState: string} & EventTarget, calls: boolean[]}} Input and the onLook calls.
+   */
+  function lookSetup(options = {}) {
+    /** @type {boolean[]} */
+    const calls = [];
+    const visibility = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+    const { input, target } = setup({ visibility, onLook: (held) => calls.push(held), ...options });
+    return { input, target, visibility, calls };
+  }
+
+  it('reports the press and the release of C once each, ignoring key repeats, and never touches the sim input', () => {
+    const { input, target, calls } = lookSetup();
+    const e = key(target, 'keydown', 'KeyC');
+    expect(e.defaultPrevented).toBe(true);
+    key(target, 'keydown', 'KeyC', { repeat: true });
+    expect(calls).toEqual([true]);
+    expect(input.sample()).toEqual(neutralInput());
+    key(target, 'keyup', 'KeyC');
+    expect(calls).toEqual([true, false]);
+    key(target, 'keyup', 'KeyC');
+    expect(calls).toEqual([true, false]);
+  });
+
+  it('works while paused (enabled, not driving) and is ignored while disabled', () => {
+    const { input, target, calls } = lookSetup();
+    input.setDriving(false);
+    key(target, 'keydown', 'KeyC');
+    expect(calls).toEqual([true]);
+    input.setEnabled(false);
+    expect(calls).toEqual([true, false]);
+    key(target, 'keydown', 'KeyC');
+    expect(calls).toEqual([true, false]);
+  });
+
+  it('releases on blur, on a hidden tab and on dispose', () => {
+    const { input, target, visibility, calls } = lookSetup();
+    key(target, 'keydown', 'KeyC');
+    target.dispatchEvent(new Event('blur'));
+    expect(calls).toEqual([true, false]);
+    key(target, 'keydown', 'KeyC');
+    visibility.visibilityState = 'hidden';
+    visibility.dispatchEvent(new Event('visibilitychange'));
+    expect(calls).toEqual([true, false, true, false]);
+    visibility.visibilityState = 'visible';
+    key(target, 'keydown', 'KeyC');
+    input.dispose();
+    expect(calls).toEqual([true, false, true, false, true, false]);
+  });
+
+  it('a key and an on-screen hold of look release in either order with one report each', () => {
+    const { input, target, calls } = lookSetup();
+    key(target, 'keydown', 'KeyC');
+    input.hold('look', true);
+    key(target, 'keyup', 'KeyC');
+    expect(calls).toEqual([true]);
+    input.hold('look', false);
+    expect(calls).toEqual([true, false]);
   });
 });

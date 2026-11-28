@@ -18,14 +18,15 @@ import { readToastFit } from './toast-fit.js';
 const KEY = Object.fromEntries(KEY_BINDINGS.map((b) => [b.action, b.keys[0]]));
 
 /**
- * Starts tutorial 01 with a vehicle from the home page.
+ * Starts a map (tutorial 01 unless named) with a vehicle from the home page.
  * @param {import('@playwright/test').Page} page Page.
  * @param {'car-sedan' | 'scooter'} vehicleId Vehicle.
+ * @param {string} [mapId] Map.
  */
-async function startRun(page, vehicleId) {
+async function startRun(page, vehicleId, mapId = 'tutorial-01-co-ban') {
   await page.goto('/#/');
   await page.getByTestId(`vehicle-${vehicleId}`).check();
-  await page.getByTestId('map-tutorial-01-co-ban').check();
+  await page.getByTestId(`map-${mapId}`).check();
   await page.getByTestId('start-button').click();
   await expect(page.getByTestId('hud')).toBeVisible();
   await expect(page.getByTestId('hud-speed')).not.toHaveText('');
@@ -50,6 +51,35 @@ async function centre(locator) {
   const box = await locator.boundingBox();
   if (!box) throw new Error('The element has no box');
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+
+/**
+ * Share of pixels that differ clearly between two screenshots of the same size, decoded in the page.
+ * @param {import('@playwright/test').Page} page Page.
+ * @param {Buffer} a PNG.
+ * @param {Buffer} b PNG.
+ * @returns {Promise<number>} Share 0..1.
+ */
+function changedShare(page, a, b) {
+  return page.evaluate(async ([pa, pb]) => {
+    /**
+     * @param {string} b64 PNG as base64.
+     * @returns {Promise<Uint8ClampedArray>} RGBA pixels.
+     */
+    const pixels = async (b64) => {
+      const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))], { type: 'image/png' }));
+      const ctx = /** @type {OffscreenCanvasRenderingContext2D} */ (new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d'));
+      ctx.drawImage(bitmap, 0, 0);
+      return ctx.getImageData(0, 0, bitmap.width, bitmap.height).data;
+    };
+    const [da, db] = [await pixels(pa), await pixels(pb)];
+    let changed = 0;
+    for (let i = 0; i < da.length; i += 4) {
+      const d = Math.max(Math.abs(da[i] - db[i]), Math.abs(da[i + 1] - db[i + 1]), Math.abs(da[i + 2] - db[i + 2]));
+      if (d > 32) changed += 1;
+    }
+    return changed / (da.length / 4);
+  }, [a.toString('base64'), b.toString('base64')]);
 }
 
 /**
@@ -157,6 +187,54 @@ test('the camera switches by key and by button, while driving and while paused, 
   await page.getByTestId('camera-chase').check();
   await startRun(page, 'scooter');
   await expect(page.getByTestId('hud-camera')).toHaveAttribute('data-value', 'chase');
+  expect(problems).toEqual([]);
+});
+
+test('free-look: holding C and moving the mouse turns the paused view, and a drag on empty space keeps the car driving', async ({ page }) => {
+  const problems = watchProblems(page);
+  await startRun(page, 'car-sedan');
+  const canvas = page.locator('canvas').first();
+  await page.keyboard.press(KEY.pause);
+  await expect(page.getByTestId('pause-overlay')).toBeVisible();
+  await page.mouse.move(400, 300);
+  // A still picture first, so the change below can only be the look.
+  await expect.poll(async () => {
+    const a = await canvas.screenshot();
+    await page.waitForTimeout(300);
+    return a.equals(await canvas.screenshot());
+  }).toBe(true);
+  const before = await canvas.screenshot();
+  // The key path redraws while paused: the loop draws nothing, so any change is the look.
+  await page.keyboard.down(KEY.look);
+  await page.mouse.move(700, 300, { steps: 10 });
+  await expect.poll(async () => (await canvas.screenshot()).equals(before)).toBe(false);
+  await page.keyboard.up(KEY.look);
+  await page.keyboard.press(KEY.pause);
+  await expect(page.getByTestId('pause-overlay')).toHaveCount(0);
+
+  // A mouse drag that starts on empty HUD space turns the view. The running picture is never quite
+  // still (traffic, the idling car), so the turn must change far more of it than the same time
+  // standing does.
+  const hud = /** @type {{x: number, y: number, width: number, height: number}} */ (await page.getByTestId('hud-controls').boundingBox());
+  await page.mouse.move(hud.x + hud.width / 2, hud.y + hud.height / 3);
+  const standing = await canvas.screenshot();
+  await page.waitForTimeout(500);
+  const idle = await changedShare(page, standing, await canvas.screenshot());
+  await page.mouse.down();
+  await page.mouse.move(hud.x + hud.width / 2 + 200, hud.y + hud.height / 3, { steps: 10 });
+  const turned = await changedShare(page, standing, await canvas.screenshot());
+  await page.mouse.up();
+  expect(turned).toBeGreaterThan(Math.max(0.1, idle * 3));
+
+  // W still drives the car during a drag.
+  await page.keyboard.down(KEY.throttle);
+  await page.mouse.move(hud.x + hud.width / 2, hud.y + hud.height / 3);
+  await page.mouse.down();
+  await page.mouse.move(hud.x + hud.width / 2 + 200, hud.y + hud.height / 3, { steps: 10 });
+  await expect.poll(() => value(page, 'hud-throttle')).toBe(1);
+  await expect.poll(async () => Number(await page.getByTestId('hud-speed').innerText())).toBeGreaterThan(0);
+  await page.mouse.up();
+  await page.keyboard.up(KEY.throttle);
   expect(problems).toEqual([]);
 });
 
@@ -436,7 +514,7 @@ const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h 
  * Reads the boxes of the on-screen controls, the speed panel and the toast stack at its reserved
  * size (its width and its capped height).
  * @param {import('@playwright/test').Page} page Page.
- * @returns {Promise<{controls: ({actions: string[]} & Box)[], speed: Box, toasts: Box, viewport: {w: number, h: number}}>} Layout.
+ * @returns {Promise<{controls: ({actions: string[]} & Box)[], speed: Box, toasts: Box, topLeft: Box, keepClear: ({name: string} & Box)[], viewport: {w: number, h: number}}>} Layout.
  */
 function readLayout(page) {
   return page.evaluate(() => {
@@ -456,6 +534,15 @@ function readLayout(page) {
       })),
       speed: boxOf(/** @type {Element} */ (document.querySelector('[data-testid="hud-speed-panel"]'))),
       toasts: { ...boxOf(stack), h: Number.parseFloat(getComputedStyle(stack).maxHeight) },
+      topLeft: boxOf(/** @type {Element} */ (document.querySelector('[data-testid="hud-readouts"]'))),
+      // What the toast stack must keep clear of besides the controls: the top-right row (the voice
+      // button included) and every visible key badge.
+      keepClear: [
+        { name: 'top buttons', ...boxOf(/** @type {Element} */ (document.querySelector('[data-testid="hud-top-buttons"]'))) },
+        ...[...document.querySelectorAll('[data-badge]')]
+          .filter((el) => el.getClientRects().length > 0)
+          .map((el) => ({ name: `badge ${el.getAttribute('data-badge')}`, ...boxOf(el) })),
+      ],
       viewport: { w: window.innerWidth, h: window.innerHeight },
     };
   });
@@ -532,6 +619,18 @@ for (const { centred, ...viewport } of LAYOUT_VIEWPORTS) {
             expect(overlap(c, layout.speed), `${name} on the speed panel`).toBe(false);
             expect(overlap(c, layout.toasts), `${name} on the toast stack`).toBe(false);
           }
+          // The toast stack sits at the top right, clear of the speed panel, the top-left score or
+          // tally box, the top-right buttons and every key badge.
+          expect(layout.toasts.x + layout.toasts.w, 'the toast stack right edge').toBeLessThanOrEqual(layout.viewport.w);
+          const buttons = layout.keepClear[0];
+          if (layout.viewport.h <= 480) {
+            expect(layout.toasts.x + layout.toasts.w, 'the toast stack left of the top-right buttons').toBeLessThanOrEqual(buttons.x);
+          } else {
+            expect(Math.abs(layout.toasts.x + layout.toasts.w - (buttons.x + buttons.w)), 'the toast stack right edge under the buttons').toBeLessThanOrEqual(1);
+          }
+          expect(overlap(layout.toasts, layout.speed), 'the toast stack on the speed panel').toBe(false);
+          expect(overlap(layout.toasts, layout.topLeft), 'the toast stack on the top-left readouts').toBe(false);
+          for (const k of layout.keepClear) expect(overlap(layout.toasts, k), `the toast stack on the ${k.name}`).toBe(false);
           // The row of bottom controls and the speed panel is as wide as the documented minimum.
           const row = [...layout.controls.filter((c) => !c.actions.some((a) => zones.top.includes(/** @type {never} */ (a)))), layout.speed];
           const rowW = Math.max(...row.map((b) => b.x + b.w)) - Math.min(...row.map((b) => b.x));
@@ -623,6 +722,37 @@ for (const { centred, ...viewport } of LAYOUT_VIEWPORTS) {
   });
 }
 
+// The widest top-right row (voice, camera and pause buttons) leaves the toast stack the least room
+// on a landscape phone; tutorial 02 is a map with voice cues, so it shows the voice button.
+for (const viewport of [
+  { width: 774, height: 390 },
+  { width: 800, height: 360 },
+]) {
+  test.describe(`the toast stack beside the voice button at ${viewport.width} × ${viewport.height}`, () => {
+    test.use({ viewport });
+
+    test('stays left of the top-right row and clear of the readouts, running and paused', async ({ page }) => {
+      const problems = watchProblems(page);
+      await startRun(page, 'car-sedan', 'tutorial-02-nga-tu');
+      await expect(page.getByTestId('hud-voice')).toBeVisible();
+      for (const paused of [false, true]) {
+        if (paused) {
+          await page.keyboard.press(KEY.pause);
+          await expect(page.getByTestId('pause-overlay')).toBeVisible();
+        }
+        const layout = await readLayout(page);
+        const buttons = layout.keepClear[0];
+        const state = paused ? 'paused' : 'running';
+        expect(layout.toasts.x + layout.toasts.w, `${state}: left of the top-right row`).toBeLessThanOrEqual(buttons.x);
+        expect(overlap(layout.toasts, layout.topLeft), `${state}: on the top-left readouts`).toBe(false);
+        expect(overlap(layout.toasts, layout.speed), `${state}: on the speed panel`).toBe(false);
+        for (const k of layout.keepClear) expect(overlap(layout.toasts, k), `${state}: on the ${k.name}`).toBe(false);
+      }
+      expect(problems).toEqual([]);
+    });
+  });
+}
+
 for (const viewport of [
   { width: 1280, height: 720 },
   { width: 1100, height: 600 },
@@ -706,6 +836,10 @@ test.describe('toasts on a landscape phone', () => {
     const fit = await readToastFit(page);
     expect(fit.scroll).toBeLessThanOrEqual(fit.client);
     expect(fit.toastBottom).toBeLessThanOrEqual(fit.arcTop);
+    // In the button row, left of the buttons, with the paused labels ("Tiếp tục") showing.
+    const toastBox = /** @type {{x: number, y: number, width: number, height: number}} */ (await newest.boundingBox());
+    const buttonsBox = /** @type {{x: number, y: number, width: number, height: number}} */ (await page.getByTestId('hud-top-buttons').boundingBox());
+    expect(toastBox.x + toastBox.width).toBeLessThanOrEqual(buttonsBox.x);
     // A tap on the penalty line opens the details. The pause overlay covers the stack and toasts
     // expire on the wall clock, so the tap is dispatched on the button itself.
     await newest.getByTestId('breach-penalty-short').dispatchEvent('click');

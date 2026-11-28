@@ -13,7 +13,9 @@ between the chase and the first-person camera, Esc to pause. Every key is also a
 button. Two presets: Đơn giản (the default: automatic gears, one brake key for the scooter,
 indicators that cancel after a turn) and Thực tế (manual gears, separate brakes); the preset never
 changes the score. See [docs/controls.md](docs/controls.md). Besides the scored mode (Chấm điểm),
-Lái tự do drives the same maps with no route, time limit or score; breaches still show.
+Lái tự do drives the same maps with no route, time limit or score; breaches still show. Phố vô
+tận is an endless street grid built from prebuilt junction tiles as you drive, free mode only, in
+two maps: đường vắng (no traffic) and có xe cộ (with NPC traffic).
 
 Plain JavaScript with JSDoc, Svelte 5, Vite, Tailwind CSS 4, Three.js and Rapier. A static site,
 with no backend, on Cloudflare Pages and GitHub Pages.

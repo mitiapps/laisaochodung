@@ -306,7 +306,10 @@
  * @property {1} schemaVersion Schema version.
  * @property {string} id Map id.
  * @property {import('./vehicle.js').LocalText} name Display name.
- * @property {'tutorial' | 'osm'} kind Map kind.
+ * @property {'tutorial' | 'osm' | 'endless'} kind Map kind. `endless` is the free-mode window map
+ *   assembled at run time from prebuilt tiles (`src/world/endless/`): it changes in place as the
+ *   ego moves, carries no scripted actors, and its route is a stub (start pose only). Its traffic
+ *   variant carries seam `laneJoins` and a `traffic` block that follow the window.
  * @property {string} [attribution] Required on OSM maps: "© OpenStreetMap contributors, ODbL".
  * @property {{lat: number, lon: number}} [origin] Projection origin of OSM maps.
  * @property {MapEnvironment} environment Clock, weather and grip.
@@ -331,6 +334,9 @@
  * @property {Prop[]} [props] Street furniture.
  * @property {LaneArrow[]} [laneArrows] Painted lane-direction arrows.
  */
+
+/** Map kinds. */
+export const MAP_KINDS = Object.freeze(['tutorial', 'osm', 'endless']);
 
 /** Current map schema version. */
 export const MAP_SCHEMA_VERSION = 1;

@@ -17,6 +17,7 @@ import { headingOf } from '../geometry/index.js';
 import { pedestrianPostPlacements, pedestrianSignalState } from '../world/index.js';
 import { HAS_DOM } from './assets.js';
 import { facingYaw } from './math.js';
+import { resourceGetter } from './shared-resources.js';
 import { TriangleSoup, localToWorld } from './triangle-soup.js';
 
 /** @typedef {import('../contracts/map.js').GameMap} GameMap */
@@ -184,9 +185,14 @@ function createFigureAtlas() {
 /**
  * Builds every pedestrian head of the map.
  * @param {GameMap} map Map.
+ * @param {{shared?: import('./shared-resources.js').SharedResources}} [options] Shared materials
+ *   and figure atlas; the build then leaves them alone on `dispose`.
  * @returns {PedestrianLights} Pedestrian lights.
  */
-export function buildPedestrianLights(map) {
+export function buildPedestrianLights(map, { shared } = {}) {
+  /** @type {(() => void)[]} */
+  const owned = [];
+  const resource = resourceGetter(shared, owned);
   const group = new Group();
   group.name = 'pedestrian-lights';
   const heads = pedestrianHeadPlacements(map);
@@ -226,7 +232,7 @@ export function buildPedestrianLights(map) {
       }
     }
   }
-  const bodyMaterial = new MeshStandardMaterial({ color: 0x2a2d30, roughness: 0.7 });
+  const bodyMaterial = resource('signal-body', () => new MeshStandardMaterial({ color: 0x2a2d30, roughness: 0.7 }));
   const bodyGeometry = body.toGeometry();
   if (bodyGeometry) {
     const mesh = new Mesh(bodyGeometry, bodyMaterial);
@@ -235,8 +241,11 @@ export function buildPedestrianLights(map) {
     group.add(mesh);
   }
 
-  const atlas = createFigureAtlas();
-  const figureMaterial = new MeshBasicMaterial({ vertexColors: true, map: atlas, transparent: true, alphaTest: 0.3 });
+  const atlas = resource('pedestrian-figure-atlas', createFigureAtlas);
+  const figureMaterial = resource(
+    'pedestrian-figures',
+    () => new MeshBasicMaterial({ vertexColors: true, map: atlas, transparent: true, alphaTest: 0.3 }),
+  );
   /** @type {BufferGeometry | null} */
   let figureGeometry = null;
   /** @type {Float32BufferAttribute | null} */
@@ -284,9 +293,7 @@ export function buildPedestrianLights(map) {
     dispose() {
       bodyGeometry?.dispose();
       figureGeometry?.dispose();
-      bodyMaterial.dispose();
-      figureMaterial.dispose();
-      atlas?.dispose();
+      for (const free of owned) free();
     },
   };
 }

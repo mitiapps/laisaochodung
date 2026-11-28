@@ -12,7 +12,7 @@ if (!['both', 'preview', 'dev'].includes(SERVERS)) throw new Error(`E2E_SERVERS 
  * Specs that need the dev server: the dev-only `window.__laisaochodung.debugInfo()` and the dev UI
  * preview page (`dev/ui-preview.html`), which the production build leaves out.
  */
-const DEV_SPECS = /(traffic-perf|hud-preview)\.spec\.js$/u;
+const DEV_SPECS = /(traffic-perf|hud-preview|endless-stream|endless-traffic)\.spec\.js$/u;
 
 const previewServer = {
   command: `npm run build && npm run preview -- --port ${PORT} --strictPort`,

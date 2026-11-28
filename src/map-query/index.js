@@ -56,6 +56,8 @@ class Grid {
     this.cells = new Map();
     /** @type {T[]} */
     this.items = [];
+    /** Cell range holding any item: `[i0, j0, i1, j1]`, empty while `i0 > i1`. */
+    this.extent = [Infinity, Infinity, -Infinity, -Infinity];
   }
 
   /**
@@ -66,8 +68,14 @@ class Grid {
     const index = this.items.length;
     this.items.push(item);
     const [x0, z0, x1, z1] = bbox(points);
-    for (let i = Math.floor(x0 / CELL_M); i <= Math.floor(x1 / CELL_M); i += 1) {
-      for (let j = Math.floor(z0 / CELL_M); j <= Math.floor(z1 / CELL_M); j += 1) {
+    const [i0, j0, i1, j1] = [Math.floor(x0 / CELL_M), Math.floor(z0 / CELL_M), Math.floor(x1 / CELL_M), Math.floor(z1 / CELL_M)];
+    const e = this.extent;
+    e[0] = Math.min(e[0], i0);
+    e[1] = Math.min(e[1], j0);
+    e[2] = Math.max(e[2], i1);
+    e[3] = Math.max(e[3], j1);
+    for (let i = i0; i <= i1; i += 1) {
+      for (let j = j0; j <= j1; j += 1) {
         const key = `${i},${j}`;
         const list = this.cells.get(key);
         if (list) list.push(index);
@@ -85,10 +93,16 @@ class Grid {
    * @returns {T[]} Candidates.
    */
   query(x0, z0, x1, z1) {
+    const e = this.extent;
+    const i0 = Math.max(Math.floor(x0 / CELL_M), e[0]);
+    const j0 = Math.max(Math.floor(z0 / CELL_M), e[1]);
+    const i1 = Math.min(Math.floor(x1 / CELL_M), e[2]);
+    const j1 = Math.min(Math.floor(z1 / CELL_M), e[3]);
+    if (i0 > i1 || j0 > j1) return [];
     /** @type {Set<number>} */
     const found = new Set();
-    for (let i = Math.floor(x0 / CELL_M); i <= Math.floor(x1 / CELL_M); i += 1) {
-      for (let j = Math.floor(z0 / CELL_M); j <= Math.floor(z1 / CELL_M); j += 1) {
+    for (let i = i0; i <= i1; i += 1) {
+      for (let j = j0; j <= j1; j += 1) {
         for (const k of this.cells.get(`${i},${j}`) ?? []) found.add(k);
       }
     }
@@ -102,6 +116,86 @@ class Grid {
    */
   near(p, r = 0) {
     return this.query(p[0] - r, p[1] - r, p[0] + r, p[1] + r);
+  }
+}
+
+/**
+ * Several grids read as one, in part order: each item lives in exactly one part, and each part's
+ * items follow the parts before it, so a query returns what one grid over all items inserted in
+ * part order would.
+ * @template T
+ */
+class PartGrid {
+  /** @param {Grid<T>[]} grids Grids, in part order. */
+  constructor(grids) {
+    this.grids = grids;
+  }
+
+  /**
+   * @param {number} x0 Min x.
+   * @param {number} z0 Min z.
+   * @param {number} x1 Max x.
+   * @param {number} z1 Max z.
+   * @returns {T[]} Candidates, in part order then insertion order.
+   */
+  query(x0, z0, x1, z1) {
+    return this.grids.flatMap((g) => g.query(x0, z0, x1, z1));
+  }
+
+  /**
+   * @param {Vec2} p Point.
+   * @param {number} [r] Radius.
+   * @returns {T[]} Candidates near the point.
+   */
+  near(p, r = 0) {
+    return this.query(p[0] - r, p[1] - r, p[0] + r, p[1] + r);
+  }
+}
+
+/**
+ * Several id maps read as one: the first part holding an id answers.
+ * @template V
+ */
+class PartLookup {
+  /** @param {Map<string, V>[]} maps Maps, in part order. */
+  constructor(maps) {
+    this.maps = maps;
+  }
+
+  /**
+   * @param {string} id Id.
+   * @returns {V | undefined} Value.
+   */
+  get(id) {
+    for (const m of this.maps) {
+      const v = m.get(id);
+      if (v !== undefined) return v;
+    }
+    return undefined;
+  }
+}
+
+/**
+ * Stop lines by lane over several parts, concatenated in part order.
+ */
+class PartStopLines {
+  /** @param {Map<string, StopLine[]>[]} maps Maps, in part order. */
+  constructor(maps) {
+    this.maps = maps;
+  }
+
+  /**
+   * @param {string} laneId Lane id.
+   * @returns {StopLine[] | undefined} Stop lines binding the lane.
+   */
+  get(laneId) {
+    /** @type {StopLine[] | undefined} */
+    let out;
+    for (const m of this.maps) {
+      const v = m.get(laneId);
+      if (v) out = out ? [...out, ...v] : v;
+    }
+    return out;
   }
 }
 
@@ -124,7 +218,40 @@ function bbox(points) {
 }
 
 /**
+ * @template T
+ * @typedef {{query: (x0: number, z0: number, x1: number, z1: number) => T[], near: (p: Vec2, r?: number) => T[]}} SpatialIndex
+ */
+
+/**
+ * @template V
+ * @typedef {{get: (id: string) => V | undefined}} Lookup
+ */
+
+/**
  * @typedef {object} MapIndex
+ * @property {SpatialIndex<{lane: Lane, road: Road}>} lanes Lanes with their road.
+ * @property {SpatialIndex<Junction>} junctions Junctions.
+ * @property {SpatialIndex<Zone>} zones Zones.
+ * @property {SpatialIndex<Crosswalk>} crosswalks Crosswalks.
+ * @property {SpatialIndex<Pavement>} pavements Pavements.
+ * @property {SpatialIndex<{line: LaneLine, road: Road}>} laneLines Lane lines.
+ * @property {SpatialIndex<StopLine>} stopLines Stop lines.
+ * @property {SpatialIndex<Entry>} entries Entries.
+ * @property {Lookup<{lane: Lane, road: Road}>} laneById Lanes by id.
+ * @property {Lookup<Road>} roadById Roads by id.
+ * @property {Lookup<Junction>} junctionById Junctions by id.
+ * @property {Lookup<MapSign>} signById Signs by id.
+ * @property {Lookup<StopLine[]>} stopLinesByLane Stop lines binding each lane.
+ */
+
+/**
+ * The indexed collections of a map, or of one part of a map.
+ * @typedef {Pick<GameMap, 'roads' | 'junctions' | 'zones' | 'crosswalks' | 'pavements' | 'stopLines' | 'entries' | 'signs'>} IndexSource
+ */
+
+/**
+ * The index of one set of collections: plain grids and maps.
+ * @typedef {object} PartIndex
  * @property {Grid<{lane: Lane, road: Road}>} lanes Lanes with their road.
  * @property {Grid<Junction>} junctions Junctions.
  * @property {Grid<Zone>} zones Zones.
@@ -140,34 +267,33 @@ function bbox(points) {
  * @property {Map<string, StopLine[]>} stopLinesByLane Stop lines binding each lane.
  */
 
-/** @type {WeakMap<GameMap, MapIndex>} */
-const CACHE = new WeakMap();
+/** Grid fields of a `MapIndex`. */
+const GRID_FIELDS = /** @type {const} */ (['lanes', 'junctions', 'zones', 'crosswalks', 'pavements', 'laneLines', 'stopLines', 'entries']);
+/** Unique-id lookup fields of a `MapIndex`. */
+const LOOKUP_FIELDS = /** @type {const} */ (['laneById', 'roadById', 'junctionById', 'signById']);
 
 /**
- * Index of a map, built once per map object.
- * @param {GameMap} map Map.
- * @returns {MapIndex} Index.
+ * Builds the index of one set of collections.
+ * @param {IndexSource} src Collections.
+ * @returns {PartIndex} Index.
  */
-export function mapIndex(map) {
-  const cached = CACHE.get(map);
-  if (cached) return cached;
-  /** @type {MapIndex} */
+function buildIndex(src) {
   const idx = {
-    lanes: new Grid(),
-    junctions: new Grid(),
-    zones: new Grid(),
-    crosswalks: new Grid(),
-    pavements: new Grid(),
-    laneLines: new Grid(),
-    stopLines: new Grid(),
-    entries: new Grid(),
-    laneById: new Map(),
-    roadById: new Map(),
-    junctionById: new Map(),
-    signById: new Map(),
-    stopLinesByLane: new Map(),
+    lanes: /** @type {Grid<{lane: Lane, road: Road}>} */ (new Grid()),
+    junctions: /** @type {Grid<Junction>} */ (new Grid()),
+    zones: /** @type {Grid<Zone>} */ (new Grid()),
+    crosswalks: /** @type {Grid<Crosswalk>} */ (new Grid()),
+    pavements: /** @type {Grid<Pavement>} */ (new Grid()),
+    laneLines: /** @type {Grid<{line: LaneLine, road: Road}>} */ (new Grid()),
+    stopLines: /** @type {Grid<StopLine>} */ (new Grid()),
+    entries: /** @type {Grid<Entry>} */ (new Grid()),
+    laneById: /** @type {Map<string, {lane: Lane, road: Road}>} */ (new Map()),
+    roadById: /** @type {Map<string, Road>} */ (new Map()),
+    junctionById: /** @type {Map<string, Junction>} */ (new Map()),
+    signById: /** @type {Map<string, MapSign>} */ (new Map()),
+    stopLinesByLane: /** @type {Map<string, StopLine[]>} */ (new Map()),
   };
-  for (const road of map.roads) {
+  for (const road of src.roads) {
     idx.roadById.set(road.id, road);
     for (const lane of road.lanes) {
       idx.lanes.insert({ lane, road }, lane.polygon);
@@ -175,21 +301,83 @@ export function mapIndex(map) {
     }
     for (const line of road.laneLines) idx.laneLines.insert({ line, road }, line.polyline);
   }
-  for (const j of map.junctions) {
+  for (const j of src.junctions) {
     idx.junctions.insert(j, j.polygon);
     idx.junctionById.set(j.id, j);
   }
-  for (const z of map.zones) idx.zones.insert(z, z.polygon);
-  for (const c of map.crosswalks) idx.crosswalks.insert(c, c.polygon);
-  for (const p of map.pavements) idx.pavements.insert(p, p.polygon);
-  for (const s of map.stopLines) {
+  for (const z of src.zones) idx.zones.insert(z, z.polygon);
+  for (const c of src.crosswalks) idx.crosswalks.insert(c, c.polygon);
+  for (const p of src.pavements) idx.pavements.insert(p, p.polygon);
+  for (const s of src.stopLines) {
     idx.stopLines.insert(s, s.segment);
     for (const laneId of s.laneIds) idx.stopLinesByLane.set(laneId, [...(idx.stopLinesByLane.get(laneId) ?? []), s]);
   }
-  for (const e of map.entries) idx.entries.insert(e, e.segment);
-  for (const s of map.signs) idx.signById.set(s.id, s);
+  for (const e of src.entries) idx.entries.insert(e, e.segment);
+  for (const s of src.signs) idx.signById.set(s.id, s);
+  return idx;
+}
+
+/** @type {WeakMap<GameMap, MapIndex>} */
+const CACHE = new WeakMap();
+/** @type {WeakMap<GameMap, IndexSource[]>} Parts of maps changed in place, in map order. */
+const PARTS = new WeakMap();
+/** @type {WeakMap<IndexSource, PartIndex>} Index of each part, built once. */
+const PART_CACHE = new WeakMap();
+
+/**
+ * Index of a map, built once per map object (or, for a map given parts, read through the
+ * per-part indexes).
+ * @param {GameMap} map Map.
+ * @returns {MapIndex} Index.
+ */
+export function mapIndex(map) {
+  const cached = CACHE.get(map);
+  if (cached) return cached;
+  const parts = PARTS.get(map);
+  /** @type {MapIndex} */
+  let idx;
+  if (parts) {
+    const built = parts.map((part) => {
+      let pi = PART_CACHE.get(part);
+      if (!pi) {
+        pi = buildIndex(part);
+        PART_CACHE.set(part, pi);
+      }
+      return pi;
+    });
+    idx = /** @type {MapIndex} */ (/** @type {unknown} */ ({
+      ...Object.fromEntries(GRID_FIELDS.map((f) => [f, new PartGrid(built.map((b) => b[f]))])),
+      ...Object.fromEntries(LOOKUP_FIELDS.map((f) => [f, new PartLookup(built.map((b) => b[f]))])),
+      stopLinesByLane: new PartStopLines(built.map((b) => b.stopLinesByLane)),
+    }));
+  } else idx = buildIndex(map);
   CACHE.set(map, idx);
   return idx;
+}
+
+/**
+ * Drops the cached index of a map, so the next query rebuilds it. Call after changing a map in
+ * place without `setMapIndexParts`; a map that never changes never needs it.
+ * @param {GameMap} map Map.
+ * @returns {void}
+ */
+export function forgetMapIndex(map) {
+  CACHE.delete(map);
+  PARTS.delete(map);
+}
+
+/**
+ * Tells the index that a map changed in place and is now exactly the concatenation of `parts`, in
+ * order (every indexed collection of the map holds the parts' elements, part by part). Each part
+ * is indexed once, on first use, and kept for as long as the part object lives, so swapping one
+ * part of many costs only that part's index. Queries return exactly what a full rebuild would.
+ * @param {GameMap} map Map, changed in place (the endless window map).
+ * @param {IndexSource[]} parts Its parts, in map order (an endless chunk's `elements`).
+ * @returns {void}
+ */
+export function setMapIndexParts(map, parts) {
+  CACHE.delete(map);
+  PARTS.set(map, [...parts]);
 }
 
 /**

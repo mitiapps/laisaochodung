@@ -122,7 +122,8 @@ describe('HUD view helpers', () => {
   });
 
   it('gives every action one control per vehicle: the car has no rear lever, the motorbike no gears or handbrake', () => {
-    const all = KEY_BINDINGS.map((b) => b.action);
+    // Free-look has no button: its on-screen control is a drag on empty HUD space.
+    const all = KEY_BINDINGS.map((b) => b.action).filter((a) => a !== 'look');
     const car = layoutActions(controlLayout('car', 'real'));
     expect(new Set(car).size).toBe(car.length);
     expect([...car].sort()).toEqual(all.filter((a) => !['brakeRear', 'pushBack'].includes(a)).sort());

@@ -15,5 +15,13 @@
     "kind": "osm",
     "lengthM": 1150,
     "attribution": "© OpenStreetMap contributors, ODbL"
+  },
+  {
+    "id": "fixture-endless",
+    "name": {
+      "vi": "Phố vô tận (kiểm thử)"
+    },
+    "kind": "endless",
+    "lengthM": 0
   }
 ]

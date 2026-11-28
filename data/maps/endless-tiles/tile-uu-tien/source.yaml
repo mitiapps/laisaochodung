@@ -1,0 +1,38 @@
+# Endless-map tile: a priority crossroads. The north–south road has priority (I.401); traffic from
+# the east and west gives way (W.208). Same square, arms and edge cross-section as every tile (see
+# tile-den).
+kind: tutorial
+name: { vi: "Ô ngã tư có đường ưu tiên" }
+environment: { startClockMin: 600, weather: clear, surfaceGrip: 1 }
+timeLimitS: 600
+
+nodes:
+  j: [0, 0]
+  w: [-100, 0]
+  e: [100, 0]
+  n: [0, -100]
+  s: [0, 100]
+
+# Every arm runs from its edge towards the junction, so `forward` traffic drives in.
+ways:
+  - { id: tay, nodes: [w, j] }
+  - { id: dong, nodes: [e, j] }
+  - { id: bac, nodes: [n, j], priority: true }
+  - { id: nam, nodes: [s, j], priority: true }
+
+signs:
+  - { id: s-r420, code: R.420, at: { way: tay, s: 20 } }
+  - { id: s-i401-bac, code: I.401, at: { way: bac, s: 70 } }
+  - { id: s-i401-nam, code: I.401, at: { way: nam, s: 70 } }
+  - { id: s-w208-tay, code: W.208, at: { way: tay, s: 70 } }
+  - { id: s-w208-dong, code: W.208, at: { way: dong, s: 70 } }
+
+props:
+  - { id: pr-bus-1, kind: bus-stop, way: bac, side: right, s: 45 }
+  - { id: pr-cay-1, kind: tree, way: nam, side: right, s: 40 }
+  - { id: pr-tu-1, kind: cabinet, way: dong, side: right, s: 30 }
+
+route:
+  start: { way: tay, s: 15, lane: 0 }
+  checkpoints: []
+  finish: { way: dong, s: 30, dir: backward }

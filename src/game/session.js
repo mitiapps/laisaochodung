@@ -31,6 +31,15 @@
  * traffic, and in every free run (which has no time limit), tumbling checkpoints every `REPLAY_CHECKPOINT_S` bound the memory: each checkpoint keeps a
  * reference to the live scorer state (plain immutable JSON) and drops the frames before the
  * previous checkpoint, so at most two intervals of frames and two states are held.
+ *
+ * Endless maps: the reserved map ids `endless` and `endless-traffic` (`src/game/endless.js`) always
+ * run free, on a window map seeded by the run seed. `endless` runs without traffic whatever the
+ * options say; `endless-traffic` runs its traffic block like any map with traffic (a fresh run seed,
+ * `?traffic=off` in dev builds), but takes no `agentScale`: its cap follows the window, so the
+ * session cannot scale a copy of the map. Before the first step of each animation frame a streamer
+ * moves the window with the ego (at most one chunk per frame) into the map, the sim (which also moves its traffic onto the new
+ * window) and the renderer; the scorer reads the same map object. The map changes under the run, so
+ * dev builds keep no frames and run no replay check for it.
  */
 
 import { neutralInput } from '../contracts/controls.js';
@@ -39,6 +48,8 @@ import { vehicleTuning as physicsVehicleTuning } from '../physics/vehicles/index
 import { resolveControlPreset } from './control-presets.js';
 import { hudStateOf } from './hud-state.js';
 import { createWreckLog } from './wreck-log.js';
+import { ENDLESS_MAP_ID, ENDLESS_TRAFFIC_MAP_ID, isEndlessMapId } from '../world/endless/index.js';
+import { createEndlessStreamer } from './endless.js';
 
 /** @typedef {import('../contracts/hud.js').GameApi} GameApi */
 /** @typedef {import('../contracts/hud.js').HudState} HudState */
@@ -84,7 +95,8 @@ const MAX_SEED = 0xffffffff;
  *   scripted actors only.
  * @property {number} [seed] Fixed 32-bit unsigned run seed; a fresh random one by default.
  * @property {number} [agentScale] Factor in (0, 1] on the map's `traffic.maxAgents`, rounded to a
- *   whole agent; 1 by default. A fallback for slow devices, with no UI.
+ *   whole agent; 1 by default. A fallback for slow devices, with no UI. The endless map with traffic
+ *   rejects any other value than 1.
  */
 
 /**
@@ -151,7 +163,8 @@ function meanAndP95(samples) {
 /**
  * @typedef {object} SessionDeps
  * @property {readonly VehicleInfo[]} vehicles Vehicle catalog.
- * @property {(mapId: string) => Promise<GameMap>} loadMap Loads a built map.
+ * @property {(mapId: string, options: {seed: number}) => Promise<GameMap>} loadMap Loads a built
+ *   map; `seed` is the run seed, which seeds the endless map.
  * @property {() => Promise<RulesBundle>} loadRules Loads the rules bundle.
  * @property {() => Promise<unknown>} loadRapier Initialised Rapier module.
  * @property {() => Promise<TrafficParams>} [loadTrafficParams] Compiled traffic parameters. Traffic
@@ -199,6 +212,8 @@ function meanAndP95(samples) {
  *   Latest actor poses (scripted, then traffic), so browser automation can yield to them.
  * @property {'map' | 'off' | null} traffic Whether traffic runs in the current run: `off` also on a
  *   map without a traffic block.
+ * @property {{chunks: number, pending: number} | null} endless On the endless map: chunks loaded
+ *   and chunk loads queued; null on other maps.
  * @property {number | null} runSeed Run seed of the current run.
  * @property {ControlPreset | null} controlPreset Control preset of the current run.
  * @property {number} agents Traffic agents in the latest frame.
@@ -232,6 +247,9 @@ function meanAndP95(samples) {
  * @property {View | null} view View.
  * @property {Input | null} input Input.
  * @property {Loop | null} loop Loop.
+ * @property {import('./endless.js').EndlessStreamer | null} streamer Window streamer (endless map).
+ * @property {boolean} streamedThisFrame The streamer ran in the current animation frame; cleared
+ *   by each render, so catch-up steps of one frame never stack window changes.
  * @property {Frame | null} prev Previous frame.
  * @property {Frame | null} curr Latest frame.
  * @property {Breach[]} breaches Breaches so far.
@@ -328,6 +346,7 @@ export function createSession(deps) {
       }
     }
     r.loop = null;
+    r.streamer = null;
     r.input = null;
     r.sim = null;
     r.view = null;
@@ -360,6 +379,13 @@ export function createSession(deps) {
     const sim = /** @type {Sim} */ (r.sim);
     const scorer = /** @type {Scorer} */ (r.scorer);
     const input = r.input ? r.input.sample() : neutralInput();
+    // The window follows the last frame's ego, before the step that may drive into it, once per
+    // animation frame: each change rebases the traffic and queues a chunk build, so the catch-up
+    // steps of a long frame must not apply several in that same frame.
+    if (r.streamer && r.curr && !r.streamedThisFrame) {
+      r.streamer.step(r.curr.ego.pos);
+      r.streamedThisFrame = true;
+    }
     const t0 = dev ? deps.now() : 0;
     const frame = sim.step(input);
     if (dev) {
@@ -371,7 +397,7 @@ export function createSession(deps) {
         if (trafficStepMs.length > SIM_STEP_SAMPLES) trafficStepMs.shift();
       }
       deps.assertFrame?.(frame);
-      r.frames.push(frame);
+      if (!r.streamer) r.frames.push(frame);
       if (r.traffic === 'map' && r.map) wreckLog?.observe(frame, r.map.actors.length);
     }
     const res = scorer.step(r.scorerState, frame);
@@ -388,7 +414,7 @@ export function createSession(deps) {
       r.notices.push(...res.notices);
       r.publishNow = true;
     }
-    if (dev && (r.traffic === 'map' || r.mode === 'free') && (frame.tick + 1) % CHECKPOINT_TICKS === 0) checkpoint(r);
+    if (dev && !r.streamer && (r.traffic === 'map' || r.mode === 'free') && (frame.tick + 1) % CHECKPOINT_TICKS === 0) checkpoint(r);
     // A free run ends only on quit().
     const ended = r.mode === 'scored' && (res.runEnded === 'crash' || frame.events.some((e) => e.type === 'finish' || e.type === 'timeout'));
     if (ended) r.endPending = true;
@@ -407,7 +433,9 @@ export function createSession(deps) {
     r.status = 'finished';
     const scorer = /** @type {Scorer} */ (r.scorer);
     const report = scorer.report(r.scorerState, { quit });
-    if (dev && deps.scoreRun && r.map && r.bundle) {
+    // The endless map changed under the run, so no fixed map can replay it.
+    if (dev && r.streamer) replayCheck = null;
+    else if (dev && deps.scoreRun && r.map && r.bundle) {
       const windowed = r.replayBase !== scorer.initial;
       const free = r.mode === 'free' ? { endOnPedestrianHit: false } : {};
       const replay = deps.scoreRun(r.bundle, r.map, r.vehicle, r.frames, windowed ? { quit, initialState: r.replayBase, ...free } : { quit, ...free });
@@ -468,6 +496,7 @@ export function createSession(deps) {
    * @param {number} alpha Interpolation.
    */
   const loopRender = (r, alpha) => {
+    r.streamedThisFrame = false;
     if (run !== r || !r.curr || !r.view) return;
     const t0 = dev ? deps.now() : 0;
     try {
@@ -502,13 +531,18 @@ export function createSession(deps) {
       if (!vehicle) throw new Error(`Unknown vehicle "${String(vehicleId)}"`);
       checkRunOptions(options, 'Start option');
       const query = dev && deps.devRunOptions ? checkRunOptions(deps.devRunOptions(), 'Dev hash query') : {};
-      const trafficOption = options.traffic ?? query.traffic ?? 'map';
-      if ((options.traffic ?? query.traffic) === 'map' && !deps.loadTrafficParams) throw new Error('Traffic was asked for, but the session has no loadTrafficParams');
+      // Both endless maps run free; the one without traffic also runs traffic off, whatever the
+      // options say.
+      const endless = isEndlessMapId(mapId);
+      const quiet = mapId === ENDLESS_MAP_ID;
+      const trafficOption = quiet ? 'off' : (options.traffic ?? query.traffic ?? 'map');
+      if (!quiet && (options.traffic ?? query.traffic) === 'map' && !deps.loadTrafficParams) throw new Error('Traffic was asked for, but the session has no loadTrafficParams');
       const runSeed = options.seed ?? query.seed ?? randomSeed();
       const agentScale = options.agentScale ?? query.agentScale ?? 1;
+      if (endless && !quiet && agentScale !== 1) throw new RangeError(`agentScale does not apply to map ${mapId}, got ${agentScale}`);
       const tuning = tuningOf(vehicle.id);
       /** @type {RunMode} */
-      const mode = options.mode === 'free' ? 'free' : 'scored';
+      const mode = endless || options.mode === 'free' ? 'free' : 'scored';
       lastStart = { mapId, vehicleId, options };
       /** @type {Run} */
       const r = {
@@ -524,6 +558,8 @@ export function createSession(deps) {
         view: null,
         input: null,
         loop: null,
+        streamer: null,
+        streamedThisFrame: false,
         prev: null,
         curr: null,
         breaches: [],
@@ -548,7 +584,7 @@ export function createSession(deps) {
       const wantsParams = trafficOption === 'map' && deps.loadTrafficParams !== undefined;
       try {
         loaded = await Promise.all([
-          deps.loadMap(mapId),
+          deps.loadMap(mapId, { seed: runSeed }),
           deps.loadRules(),
           deps.loadRapier(),
           wantsParams ? /** @type {() => Promise<TrafficParams>} */ (deps.loadTrafficParams)() : Promise.resolve(null),
@@ -562,6 +598,8 @@ export function createSession(deps) {
       if (run !== r) return;
       const [loadedMap, bundle, rapier, params] = loaded;
       try {
+        if ((loadedMap.kind === 'endless') !== endless) throw new Error(`Map ${mapId}: kind ${loadedMap.kind} does not fit the map id`);
+        if (mapId === ENDLESS_TRAFFIC_MAP_ID && !loadedMap.traffic) throw new Error(`Map ${mapId}: the window map has no traffic block`);
         if (dev) deps.assertMap?.(loadedMap);
         const map = scaleAgents(loadedMap, agentScale);
         r.map = map;
@@ -584,6 +622,9 @@ export function createSession(deps) {
         r.scorerState = r.scorer.initial;
         r.replayBase = r.scorer.initial;
         r.view = deps.createView(map, vehicle);
+        if (endless) {
+          r.streamer = createEndlessStreamer(map, { sim: r.sim, renderer: r.view.renderer });
+        }
         r.input = deps.createInput({
           legalClass: vehicle.legalClass,
           surfaceGrip: map.environment.surfaceGrip,
@@ -711,6 +752,7 @@ export function createSession(deps) {
         ego: curr ? { x: curr.ego.pos.x, z: curr.ego.pos.z, heading: curr.ego.heading, speed: curr.ego.speed } : null,
         actors: curr ? curr.actors.map((a) => ({ id: a.id, kind: a.kind, x: a.pos.x, z: a.pos.z, speed: a.speed, active: a.active, state: a.state })) : [],
         traffic: run && run.status !== 'loading' ? run.traffic : null,
+        endless: run?.streamer ? run.streamer.stats() : null,
         runSeed: run ? run.runSeed : null,
         controlPreset: run ? run.controlPreset : null,
         agents: agents.length,

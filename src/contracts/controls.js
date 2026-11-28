@@ -29,8 +29,9 @@
  *   car only: the input switches them off by legal class, not by gearbox, which holds because every
  *   motorbike in the catalog has an automatic gearbox (a catalog test enforces it). A manual
  *   motorbike needs the input to key the gears on the gearbox first. `pushBack` acts on a motorbike
- *   only, the mirror of the gear keys: a car reverses through its R gear. `camera` and `pause` are
- *   handled by the game outside the sim step; they are not `ControlInput` fields.
+ *   only, the mirror of the gear keys: a car reverses through its R gear. `look`, `camera` and
+ *   `pause` are handled by the game outside the sim step; they are not `ControlInput` fields.
+ *   `look` (free-look) orbits the view while held and is view-only, like `CameraMode`.
  */
 
 /**
@@ -75,7 +76,8 @@ export const CAMERA_MODES = Object.freeze(['chase', 'cockpit']);
  * arrows), the indicator and light stalk left of the wheel (Q E Z X), the horn right of the wheel
  * (F), the hazard switch beside the gear lever (H), and the gear lever and handbrake under the
  * right hand (I K L, or Page Up and Page Down beside the arrows). A motorbike shares the same keys,
- * plus R to push the bike backwards with the feet.
+ * plus R to push the bike backwards with the feet. C, held, looks around the vehicle with the
+ * mouse, beside V for the camera.
  * @type {readonly KeyBinding[]}
  */
 export const KEY_BINDINGS = Object.freeze([
@@ -104,6 +106,7 @@ export const KEY_BINDINGS = Object.freeze([
   { action: 'handbrake', keys: ['KeyL'], mode: 'hold', label: { vi: 'Phanh tay (ô tô)' } },
   { action: 'brakeRear', keys: ['Space'], mode: 'hold', label: { vi: 'Phanh sau (xe máy)' } },
   { action: 'pushBack', keys: ['KeyR'], mode: 'hold', label: { vi: 'Lùi xe bằng chân (xe máy)' } },
+  { action: 'look', keys: ['KeyC'], mode: 'hold', label: { vi: 'Nhìn quanh xe (giữ)' } },
   { action: 'camera', keys: ['KeyV'], mode: 'press', label: { vi: 'Đổi góc nhìn' } },
   { action: 'pause', keys: ['Escape', 'KeyP'], mode: 'press', label: { vi: 'Tạm dừng / tiếp tục' } },
 ]);

@@ -154,9 +154,10 @@ export async function loadReleaseInput(root = ROOT) {
   const publicDir = path.join(root, 'public');
   const bundle = /** @type {import('../src/contracts/index.js').RulesBundle} */ (await readJson(path.join(root, 'src', 'generated', 'rules.json')));
   const credits = /** @type {import('../src/contracts/catalog.js').Credit[]} */ (await readJson(path.join(root, 'data', 'credits', 'credits.json')));
-  const index = /** @type {{id: string}[]} */ (await readJson(path.join(publicDir, 'maps', 'index.json')));
+  const index = /** @type {{id: string, kind: string}[]} */ (await readJson(path.join(publicDir, 'maps', 'index.json')));
   const maps = [];
-  for (const entry of index) {
+  // The endless entry has no map file: the game assembles it from the tiles at run time.
+  for (const entry of index.filter((e) => e.kind !== 'endless')) {
     const map = /** @type {{kind: string, attribution?: string, traffic?: {mix: {model: string}[]}}} */ (
       await readJson(path.join(publicDir, 'maps', `${entry.id}.json`))
     );

@@ -205,7 +205,8 @@ by `npm run build:traffic` to `src/generated/traffic-params.json`. Every number 
 per vehicle class), `models` (size, mass and variants per model key), `personalities` (driver
 shares and factors), `humanFactors` (perception drift, distraction), `violations` (how rule
 breaking is drawn), `motorbike` (lateral slots and filtering), `behaviour` (turn weights, lane
-changes, junction deadlock breaking, rain braking), `incidentBand`, the mirror limits
+changes, junction deadlock breaking, rain braking), `incidentBand`, `endless` (density, spawn ring,
+source free speed and mix of the endless map's traffic, which has no source file), the mirror limits
 (`mirrorRadiusM`, `maxMirrored`), wreck clearing and spawn and despawn distances. Every model key
 of a map's `mix` must be a key of `models`, and the release gate checks that each one draws from a
 credited model file or a procedural builder. The build also adds `speedDefaults`, the TT 38
@@ -237,6 +238,72 @@ roads of class `service` (driveways, parking aisles) are not stubbed. Every OSM 
 attribution `© OpenStreetMap contributors, ODbL`; the data licence is in
 [`data/maps/LICENSE-ODbL.md`](../data/maps/LICENSE-ODbL.md).
 
+## Endless map
+
+The endless map is assembled at run time from prebuilt tiles and ships as two maps, free mode only
+and with no scripted actors: `endless` (Phố vô tận (đường vắng), no traffic) and `endless-traffic`
+(Phố vô tận (có xe cộ), NPC traffic). The pure module is `src/world/endless/`.
+
+- **Tiles.** `data/maps/endless-tiles/<id>/source.yaml` are tutorial sources compiled by the same
+  build into `public/maps/endless/<id>.json`, listed in `public/maps/endless/tiles.json`
+  (`{name, trafficName, tileM, tiles}`: the display names of the two maps, the tile side and the
+  tile ids). The map index lists both maps, ids `endless` and `endless-traffic`, kind `endless`,
+  `lengthM` 0, with no map file; every reader of the index that opens map files skips them. A tile is a 200 m square centred on its
+  junction, with one arm from each edge midpoint to the junction. Built-up and lit zones are
+  clipped to the square. The endless city never leaves the built-up area, so the tile build drops
+  the R.420 each source places for the map build and the built-up zone keeps no sign. The build fails unless every edge of every tile has the same cross-section
+  (lanes, pavements, the lane lines reaching the edge, read in an edge-local frame), that
+  cross-section is its own mirror (an east edge faces a west edge), every arm meets its edge square
+  on and centred, and nothing else leaves the square (`scripts/maps/lib/tiles.js`). Today: one lane
+  each way, 3 m pavements, a dashed centre line at the edges.
+- **Tiles shipped:** `tile-den` (signalled crossroads with zebras), `tile-dung` (STOP on the
+  east–west arms, I.401 north–south), `tile-uu-tien` (W.208 give-way on the east–west arms, I.401
+  north–south), `tile-vach` (uncontrolled, a zebra on every arm, P.127 40 on the west approach).
+- **Chunks.** Chunk `(cx, cz)` is the square centred on `(200·cx, 200·cz)`. `chunkAt` picks its tile
+  and a quarter-turn rotation from `hash32(seed, cx, cz)`, then rotates, translates and prefixes
+  every id with `c<cx>_<cz>:` (nothing in the game parses ids). The same inputs give a deep-equal
+  chunk. Lane centrelines of neighbouring chunks meet exactly on the border (`laneEnds` on each
+  chunk).
+- **Window.** One mutable `GameMap` (`kind: 'endless'`) holds the 5 × 5 chunks around a centre
+  chunk, which moves to the ego's chunk once the ego is 20 m outside it. `applyToWindowMap` refills
+  every collection in place in chunk order, so the map depends only on which chunks are loaded;
+  callers then hand the loaded chunks' elements to `setMapIndexParts`, so the map-query index keeps
+  one index per chunk and reindexes only a gained chunk. Its route is a stub at chunk (0, 0).
+- **Traffic** (`src/world/endless/traffic.js`). `createWindowMap` with `traffic` (the compiled
+  traffic parameters) builds the window map of `endless-traffic`, which runs NPC traffic. Each
+  `applyToWindowMap` then adds a seam `laneJoins` entry for every lane end that meets a lane end of
+  the loaded neighbour (matched by point within 0.1 m, so turned tiles join), and rebuilds the
+  map's `traffic` block in place: lane ends with no loaded neighbour are sources (in) and sinks
+  (out), sources emit `densityPerKm × sourceFreeSpeedKmh` agents per hour, every road gets
+  `densityPerKm`, and the mix is the parameters'. The values come from the `endless` group of
+  `data/traffic/params.yaml`. The outer spawn ring is cut to what the window always holds around the
+  ego, `rings × 200 − 20` m (300 m stays 300 with 5 × 5 chunks; a 3 × 3 window cuts it to 180).
+  `maxAgents` depends only on the tiles and the ring, never on the loaded chunks (86 with 5 × 5
+  chunks): the busiest ego position over one tile, on a grid of that tile repeated. Joins and the
+  traffic block stay a pure function of the loaded chunks. Without `traffic` the map has neither.
+  On each window change `sim.applyChunks` also moves the running traffic onto the new window
+  (`rebaseTraffic`, [architecture.md](architecture.md#traffic)), so agents drive on across chunk
+  changes.
+- **Seams.** A polygon edge on a chunk border (`isSeamEdge`) is not a real edge: the sim builds no
+  kerb and the renderer draws no kerb or wall there, and each chunk cuts its markings from its own
+  stop lines and zebras.
+- **In a run** (`src/game/endless.js`). `loadMap('endless', {seed})` fetches the tile list and the
+  tiles (cached for the page, in list order) and builds a fresh first window around chunk (0, 0);
+  the seed is the run seed, so `?seed=` in a dev play hash or a fixed start option gives the same
+  streets. `loadMap('endless-traffic', {seed})` does the same with the compiled traffic
+  parameters, so the window gets seam joins and a traffic block. The session runs both free,
+  whatever the start options say; `endless` runs without traffic, `endless-traffic` runs its
+  traffic like any map with traffic, on a fresh run seed per run (`?traffic=off` in a dev play
+  hash turns it off), but rejects `agentScale`, since its cap follows the window. The renderer
+  sizes its actor pool once from the starting `traffic.maxAgents`, which never changes as the
+  window moves. Before
+  the first sim step of each animation frame its streamer feeds the last frame's ego position to
+  `windowChunks` and applies at most one chunk load, paired with one unload, so the window always holds 25 chunks; each
+  change goes into the window map, then `setMapIndexParts`, then `sim.applyChunks`, then
+  `renderer.applyChunks` (which builds a chunk in steps, a few ms of them per frame, and adds it to
+  the scene once complete). The scorer reads the same map
+  object. Dev builds keep no frames and run no replay check for it.
+
 ## Shipped maps
 
 | Id | Teaches |
@@ -245,10 +312,13 @@ attribution `© OpenStreetMap contributors, ODbL`; the data licence is in
 | `tutorial-02-nga-tu` | R.420; signalled crossroads with P.123a and P.124a on the approach; W.208 give-way entry onto an I.401 priority road; P.101 closed side road; one-way street (I.407a) with P.102 at its far end; R.122 STOP junction; right turns kerb lane to kerb lane at the two one-way junctions, widened with `trimM: 8`; light traffic |
 | `tutorial-03-ban-dem` | The tutorial-01 roads at 22:30 in rain (grip 0.7, a game value), lit, with its own road works (kerb lane) and route (inner lane); NPC car ahead, NPC car in the kerb lane, oncoming NPC cars; light traffic |
 | `osm-pasteur` | About 0.4 km of Pasteur and Lê Duẩn, Quận 1, TP.HCM, from OpenStreetMap; full inner-city traffic |
+| `endless` (Phố vô tận (đường vắng)) | An endless grid of the four junction tiles above, each chunk a random tile at a random quarter turn; free mode only, no traffic |
+| `endless-traffic` (Phố vô tận (có xe cộ)) | The same grid with NPC traffic that follows the window; free mode only |
 
 Traffic: `tutorial-01-co-ban` has none; `tutorial-02-nga-tu` and `tutorial-03-ban-dem` run light
 traffic (10 agents per lane-km, `maxAgents` 12 and 14); `osm-pasteur` runs 30 per lane-km
-(`maxAgents` 85). Every map with traffic mixes 75% motorbikes, 12% cars, 6% taxis, 5% trucks and
+(`maxAgents` 85); `endless-traffic` runs 15 per lane-km from the `endless` group of the traffic
+parameters (`maxAgents` 86 on the 5 × 5 window). Every map with traffic mixes 75% motorbikes, 12% cars, 6% taxis, 5% trucks and
 2% buses. On `tutorial-02-nga-tu` the closed road (P.101) has no source and no agents.
 
 On `osm-pasteur` about half of the traffic stands at any moment, and that is the signals, not a

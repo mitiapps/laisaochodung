@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -100,7 +100,8 @@ function mapMixModels() {
   const out = [];
   for (const dir of readdirSync(maps)) {
     const file = join(maps, dir, 'source.yaml');
-    if (!statSync(join(maps, dir)).isDirectory()) continue;
+    // Only map directories, as the map build reads them (endless-tiles holds tile sources, no traffic).
+    if (!statSync(join(maps, dir)).isDirectory() || !existsSync(file)) continue;
     const source = /** @type {{traffic?: {mix?: {model: string}[]}}} */ (parse(readFileSync(file, 'utf8')));
     for (const entry of source.traffic?.mix ?? []) out.push(entry.model);
   }
