@@ -535,8 +535,8 @@ function readLayout(page) {
       speed: boxOf(/** @type {Element} */ (document.querySelector('[data-testid="hud-speed-panel"]'))),
       toasts: { ...boxOf(stack), h: Number.parseFloat(getComputedStyle(stack).maxHeight) },
       topLeft: boxOf(/** @type {Element} */ (document.querySelector('[data-testid="hud-readouts"]'))),
-      // What the toast stack must keep clear of besides the controls: the top-right row (the voice
-      // button included) and every visible key badge.
+      // What the toast stack must keep clear of besides the controls: the top-right row and every
+      // visible key badge.
       keepClear: [
         { name: 'top buttons', ...boxOf(/** @type {Element} */ (document.querySelector('[data-testid="hud-top-buttons"]'))) },
         ...[...document.querySelectorAll('[data-badge]')]
@@ -722,19 +722,20 @@ for (const { centred, ...viewport } of LAYOUT_VIEWPORTS) {
   });
 }
 
-// The widest top-right row (voice, camera and pause buttons) leaves the toast stack the least room
-// on a landscape phone; tutorial 02 is a map with voice cues, so it shows the voice button.
+// The top-right row (camera and pause buttons) leaves the toast stack the least room on a
+// landscape phone.
 for (const viewport of [
   { width: 774, height: 390 },
   { width: 800, height: 360 },
 ]) {
-  test.describe(`the toast stack beside the voice button at ${viewport.width} × ${viewport.height}`, () => {
+  test.describe(`the toast stack beside the top-right buttons at ${viewport.width} × ${viewport.height}`, () => {
     test.use({ viewport });
 
     test('stays left of the top-right row and clear of the readouts, running and paused', async ({ page }) => {
       const problems = watchProblems(page);
       await startRun(page, 'car-sedan', 'tutorial-02-nga-tu');
-      await expect(page.getByTestId('hud-voice')).toBeVisible();
+      await expect(page.getByTestId('hud-camera')).toBeVisible();
+      await expect(page.getByTestId('hud-pause')).toBeVisible();
       for (const paused of [false, true]) {
         if (paused) {
           await page.keyboard.press(KEY.pause);
