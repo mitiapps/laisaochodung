@@ -6,7 +6,7 @@ import map from '../../tests/fixtures/map-minimal.json' with { type: 'json' };
 import frames from '../../tests/fixtures/frames-straight.json' with { type: 'json' };
 import trafficParams from '../generated/traffic-params.json' with { type: 'json' };
 import { ACTOR_LIGHTS, NO_VIOLATIONS } from '../contracts/index.js';
-import { FADE_S, carLampPositions, createActorViews } from './actors.js';
+import { DETAIL_HYSTERESIS, DETAIL_SLOTS, FADE_S, carLampPositions, createActorViews } from './actors.js';
 import { createGltfLoader } from './assets.js';
 import { blinkOn } from './math.js';
 import { bakeFallenRider, bakePose, bakeRider, CHARACTER_HEIGHT_M } from './rider-bake.js';
@@ -183,7 +183,8 @@ function stressPoses() {
 
 beforeAll(async () => {
   // Load every model once, so each test sees loaded geometry.
-  await Promise.all([...[...Object.values(CAR_BODIES), ...Object.values(SWAP_BODIES)].map((b) => loadFile(b.glb)), ...RIDERS.map(loadFile)]);
+  const bodies = [...Object.values(CAR_BODIES), ...Object.values(SWAP_BODIES)];
+  await Promise.all([...bodies.flatMap((b) => [loadFile(b.glb), loadFile(/** @type {string} */ (b.far))]), ...RIDERS.map(loadFile)]);
   pending = [];
 });
 
@@ -192,7 +193,8 @@ afterEach(() => vi.restoreAllMocks());
 describe('instanced traffic view', () => {
   it('draws 120 mixed agents with one draw call per model and part, within the call and triangle budgets', async () => {
     const errors = vi.spyOn(console, 'error');
-    const view = createActorViews(fixture, assets);
+    const requested = vi.fn(loadFile);
+    const view = createActorViews(fixture, { ...assets, loadModel: requested });
     const poses = stressPoses();
     view.update(null, frameWith(1, poses), 1, true);
     await settle();
@@ -201,6 +203,11 @@ describe('instanced traffic view', () => {
     const names = meshes.map((m) => m.name);
     expect(new Set(names).size).toBe(names.length);
     expect(meshes.length).toBeLessThanOrEqual(40);
+    // With no detail slots every vehicle draws its far model, and no near file is fetched.
+    expect(names.filter((n) => n.endsWith(':near'))).toEqual([]);
+    const vehicleFiles = requested.mock.calls.map(([path]) => path).filter((path) => path.startsWith('models/vehicles/') && !path.includes('debris'));
+    expect(vehicleFiles.length).toBeGreaterThan(0);
+    expect(vehicleFiles.every((path) => path.endsWith('.far.glb'))).toBe(true);
     // Every agent is drawn: one body (vehicle model, ridden procedural bike, car body or bus) per pose.
     const bodies = meshes.filter((m) => /^(bike-body|bike|car|bus)(:|$)/.test(m.name)).reduce((n, m) => n + m.count, 0);
     expect(bodies).toBe(poses.length);
@@ -236,6 +243,56 @@ describe('instanced traffic view', () => {
     expect(triangles(setNamed(view.group, 'bus').geometry)).not.toBe(triangles(buildBus().body));
     expect(meshes.filter((m) => m.name.startsWith('pillion:')).map((m) => m.name).sort()).toEqual(MOTORBIKE_TYPES.map((t) => `pillion:${t}`).sort());
     expect(setNamed(view.group, 'lamp:brake').count).toBeGreaterThan(0);
+    expect(errors).not.toHaveBeenCalled();
+    view.dispose();
+  });
+
+  it('draws the nearest vehicles with their near models, within the near triangle budget', async () => {
+    const errors = vi.spyOn(console, 'error');
+    const view = createActorViews(fixture, assets, { detailSlots: DETAIL_SLOTS });
+    const poses = stressPoses();
+    // The player at the far end of the line, next to the buses, trucks and cars: the costliest
+    // vehicles take the near slots.
+    const ego = { ...base.ego, pos: { ...base.ego.pos, x: poses.length * 6 } };
+    const at = (/** @type {number} */ tick) => ({ ...frameWith(tick, poses), ego });
+    view.update(null, at(1), 1, true);
+    await settle();
+    view.update(null, at(2), 1, true);
+    const meshes = drawn(view.group);
+    const names = meshes.map((m) => m.name);
+    expect(new Set(names).size).toBe(names.length);
+    const near = meshes.filter((m) => m.name.endsWith(':near'));
+    const nearBodies = near.filter((m) => !m.name.startsWith('wheel:'));
+    expect(nearBodies.reduce((n, m) => n + m.count, 0)).toBe(DETAIL_SLOTS);
+    expect(nearBodies.length).toBeLessThanOrEqual(12);
+    expect(near.filter((m) => m.name.startsWith('wheel:')).length).toBeLessThanOrEqual(5);
+    expect(meshes.filter((m) => m.name.startsWith('wheel:') && !m.name.endsWith(':near')).length).toBeLessThanOrEqual(5);
+    // The far-only stress mix draws 26 sets; the near level adds at most 12 body and 5 wheel sets.
+    expect(meshes.length).toBeLessThanOrEqual(43);
+    // Every agent still draws exactly one body, near or far.
+    const bodies = meshes.filter((m) => /^(bike-body|bike|car|bus)(:|$)/.test(m.name)).reduce((n, m) => n + m.count, 0);
+    expect(bodies).toBe(poses.length);
+    const tris = meshes.reduce((n, m) => n + m.count * triangles(m.geometry), 0);
+    expect(tris).toBeLessThanOrEqual(400_000);
+    // A near model has more triangles than its far model.
+    const nearCar = near.find((m) => m.name.startsWith('car:'));
+    expect(nearCar).toBeDefined();
+    const farName = /** @type {InstancedMesh} */ (nearCar).name.replace(/:near$/, '');
+    const farCar = /** @type {InstancedMesh} */ (view.group.getObjectByName(farName));
+    expect(triangles(/** @type {InstancedMesh} */ (nearCar).geometry)).toBeGreaterThan(triangles(farCar.geometry));
+    // The player moves back along the line: the vehicles that drop to ranks just past the slots
+    // keep their near models, so more than the slots are near, but never more than the
+    // hysteresis allows, and the budget still holds.
+    const back = { ...base.ego, pos: { ...base.ego.pos, x: 96 * 6 } };
+    view.update(null, { ...frameWith(3, poses), ego: back }, 1, true);
+    await settle();
+    view.update(null, { ...frameWith(4, poses), ego: back }, 1, true);
+    const after = drawn(view.group);
+    const nearAfter = after.filter((m) => m.name.endsWith(':near') && !m.name.startsWith('wheel:')).reduce((n, m) => n + m.count, 0);
+    expect(nearAfter).toBeGreaterThan(DETAIL_SLOTS);
+    expect(nearAfter).toBeLessThanOrEqual(DETAIL_SLOTS + DETAIL_HYSTERESIS);
+    expect(after.reduce((n, m) => n + m.count * triangles(m.geometry), 0)).toBeLessThanOrEqual(400_000);
+    expect(after.length).toBeLessThanOrEqual(43);
     expect(errors).not.toHaveBeenCalled();
     view.dispose();
   });

@@ -35,6 +35,18 @@ rules JSON (rules + clauses + collisionPolicy) ─► scorer
   hide it. Its measured frame rates are in [known-issues.md](known-issues.md#physics-and-maps).
   A hardware GPU keeps antialiasing, standard materials, the device pixel
   ratio (at most 2), shadows and the 300 m far plane.
+- **Vehicle detail levels.** Traffic is instanced, one draw call per model and part
+  (`src/render/actors.js`). Each vehicle model ships as a near `<key>.glb` and a far
+  `<key>.far.glb` with the same nodes and anchors ([assets.md](assets.md#vehicle-models)).
+  Traffic draws the far files. On a hardware GPU, the 20 vehicles nearest the player
+  (`DETAIL_SLOTS`) draw the near files, in sets of their own named with a `:near` suffix. Each
+  tick ranks the vehicles by distance to the player: one turns near below rank 20 and far again
+  at rank 24 (`DETAIL_HYSTERESIS`) or beyond, so at most 24 are near and none flickers. A vehicle
+  draws far until its near file has loaded. The software path has no slots and never fetches a
+  near file. The player's own vehicle always uses the near file. Budget for the 120-agent stress
+  mix, riders included (`src/render/actors-instanced.test.js`): 250,000 triangles with no slots,
+  400,000 with the near slots filled by the costliest vehicles. The near slots add at most 12 body
+  and 5 wheel sets.
 - **Camera.** The renderer draws one of two views (`CameraMode`, `src/contracts/controls.js`): a
   smoothed chase camera high behind the vehicle, or a rigid cockpit camera at the driver's or
   rider's eyes, where the body, the rider and the lamp lenses hide (the headlight spots stay) and

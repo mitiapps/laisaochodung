@@ -36,7 +36,9 @@ export const BIKE_WHEELS = Object.freeze(['wheel-front', 'wheel-back']);
  * lists the cells of the vehicle palette (8 columns × 4 rows, as `[column, row]` from the top
  * left) that hold the body paint; only those texels take a variant colour.
  * @typedef {object} VehicleBody
- * @property {string} glb GLB path relative to `public/`.
+ * @property {string} glb GLB path relative to `public/`: the detailed (near) model.
+ * @property {string} [far] GLB path of the far model, the same model with fewer triangles that
+ *   traffic draws by default; debris has none.
  * @property {readonly (readonly number[])[]} paint Paint cells (empty: the model keeps its colours).
  */
 

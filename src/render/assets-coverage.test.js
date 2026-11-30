@@ -80,7 +80,9 @@ describe('credits', () => {
     for (const cfg of [...Object.values(VEHICLE_MODELS), ...Object.values(ACTOR_MODELS)]) {
       if (cfg.glb) expect(credits.some((c) => c.file === cfg.glb)).toBe(true);
     }
-    for (const spec of Object.values(SWAP_BODIES)) expect(credits.some((c) => c.file === spec.glb)).toBe(true);
+    for (const spec of [...Object.values(CAR_BODIES), ...Object.values(SWAP_BODIES)]) {
+      for (const file of [spec.glb, spec.far]) expect(credits.some((c) => c.file === file), file).toBe(true);
+    }
   });
 
   it('credits every vehicle model and the palette as own work under Apache-2.0', () => {
@@ -92,9 +94,9 @@ describe('credits', () => {
     }
   });
 
-  it('keeps the model payload under 5 MB', () => {
+  it('keeps the model payload under 6 MB', () => {
     const total = filesUnder(join(PUBLIC, 'models')).reduce((sum, f) => sum + statSync(join(PUBLIC, f)).size, 0);
-    expect(total).toBeLessThan(5 * 1024 * 1024);
+    expect(total).toBeLessThan(6 * 1024 * 1024);
   });
 });
 

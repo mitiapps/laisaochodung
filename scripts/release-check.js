@@ -101,7 +101,7 @@ export function releaseProblems(input) {
 
 /**
  * Why a traffic model cannot be drawn, if it cannot: every look it resolves to must be a procedural
- * builder (a motorbike type or the bus) or a car body whose model file is credited.
+ * builder (a motorbike type or the bus) or a car body whose near and far model files are credited.
  * @param {string} model Model key.
  * @param {'car' | 'motorbike'} kind Actor kind of the model.
  * @param {Set<string>} credited Credited files.
@@ -114,7 +114,9 @@ function modelProblem(model, kind, credited) {
     if (look.family === 'bus') continue;
     const body = look.family === 'car' ? CAR_BODIES[look.body] : undefined;
     if (!body) return `look ${look.family}/${look.body} has no builder`;
-    if (!credited.has(body.glb)) return `${body.glb} has no entry in data/credits/credits.json`;
+    for (const file of [body.glb, body.far]) {
+      if (file && !credited.has(file)) return `${file} has no entry in data/credits/credits.json`;
+    }
   }
   return null;
 }

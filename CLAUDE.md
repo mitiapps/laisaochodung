@@ -54,7 +54,7 @@ Work is split by directory; touch only the directories you own for the task:
 | Contracts and shared pure logic | `src/contracts/`, `src/geometry/`, `src/world/`, `src/testing/`, `data/signs/`, `tests/fixtures/`, root config |
 | Rules and scorer | `data/legal/`, `data/rules/`, `data/scoring/`, `scripts/rules/`, `src/rules/`, `src/scoring/`, `src/map-query/` |
 | Physics and sim | `src/physics/`, `src/sim/` |
-| Rendering and assets | `src/render/`, `public/models/`, `public/signs/`, `data/credits/` |
+| Rendering and assets | `src/render/`, `public/models/`, `public/signs/`, `data/credits/`, `tools/blender/` |
 | Maps | `scripts/maps/`, `data/maps/` |
 | UI | `src/App.svelte`, `src/app.css`, `src/ui/`, `src/config/` |
 | Integration | `src/game/`, `src/main.js` |

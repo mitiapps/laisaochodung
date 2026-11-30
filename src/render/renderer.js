@@ -9,7 +9,7 @@
 
 import { ACESFilmicToneMapping, PCFSoftShadowMap, Scene, SRGBColorSpace, Vector3, WebGLRenderer } from 'three';
 import { DT } from '../contracts/units.js';
-import { buildActors } from './actors.js';
+import { DETAIL_SLOTS, buildActors } from './actors.js';
 import { createChunkManager } from './chunk-manager.js';
 import { buildCockpit } from './cockpit.js';
 import { releaseModels } from './assets.js';
@@ -165,7 +165,9 @@ export function buildWorld(map, vehicleInfo, { quality = 'high' } = {}) {
   }
   const markers = buildRouteMarkers(map);
   scene.add(markers.group);
-  const actors = buildActors(map);
+  // Only a hardware GPU draws the near models of the nearest vehicles; the software path keeps
+  // every vehicle on its far model and never fetches a near file.
+  const actors = buildActors(map, { detailSlots: quality === 'high' ? DETAIL_SLOTS : 0 });
   scene.add(actors.group);
   const asphalt = chunks ? chunks.asphalt : /** @type {ReturnType<typeof buildRoadMeshes>} */ (road).asphalt;
   environment = createEnvironment(scene, asphalt, { farM: farFor(quality) });

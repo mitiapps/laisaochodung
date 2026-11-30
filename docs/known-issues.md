@@ -233,7 +233,13 @@ says what happens and where.
   actor bodies (`src/sim/actors.js`) do not.
 - Replays are deterministic on one machine and build only; the deterministic Rapier build is not
   used, so a recorded run replays only on the same engine build.
-- Frame time has been measured only in headless software rendering, not on a real GPU.
+- The browser suite runs only the software path, which has no near vehicle models. The near
+  models of the nearest vehicles (`DETAIL_SLOTS` in `src/render/actors.js`) were measured once
+  by hand on a hardware GPU (integrated Radeon, headless Chrome on ANGLE Vulkan, `osm-pasteur`,
+  1280 × 720, dev server, 12 s). Peak draw calls went from 124 to 145 with the car and from 122
+  to 143 with the scooter, shadow pass included. The CPU-side p95 of `frameWorkMs` went from
+  2.3 ms to 2.3 ms and from 2.3 ms to 2.5 ms. GPU time itself was not measured. Elsewhere,
+  frame time has been measured only in headless software rendering.
 - **A low frame rate runs the game in slow motion.** The loop takes at most
   `MAX_STEPS_PER_FRAME` fixed steps per rendered frame (`src/game/loop.js`), so below
   `1 / (MAX_STEPS_PER_FRAME · DT)` frames per second simulated time falls behind the clock.

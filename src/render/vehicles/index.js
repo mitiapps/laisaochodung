@@ -27,9 +27,18 @@ export const PAINT_CELLS = Object.freeze([0, 1, 2, 3, 4, 5, 6, 7].map((col) => O
 /**
  * Path of a vehicle model.
  * @param {string} key Model key (`tools/blender/manifest.json`).
+ * @param {'near' | 'far'} [level] Detail level: the near `<key>.glb` or the far `<key>.far.glb`.
  * @returns {string} GLB path relative to `public/`.
  */
-const vehicleGlb = (key) => `${VEHICLE_DIR}/${key}.glb`;
+const vehicleGlb = (key, level = 'near') => `${VEHICLE_DIR}/${key}${level === 'far' ? '.far' : ''}.glb`;
+
+/**
+ * Body of a vehicle model with both detail levels.
+ * @param {string} key Model key.
+ * @param {readonly (readonly number[])[]} paint Paint cells.
+ * @returns {VehicleBody} Body.
+ */
+const vehicleBody = (key, paint) => Object.freeze({ glb: vehicleGlb(key), far: vehicleGlb(key, 'far'), paint });
 
 /** @type {Readonly<Record<string, ModelConfig>>} */
 export const VEHICLE_MODELS = Object.freeze({ 'car-sedan': carSedan, scooter });
@@ -74,10 +83,7 @@ export const ACTOR_MODELS = Object.freeze({
  */
 export const CAR_BODIES = Object.freeze(
   Object.fromEntries(
-    ['sedan', 'taxi', 'hatchback-sports', 'suv', 'van', 'truck', 'delivery', 'truck-flat'].map((key) => [
-      key,
-      Object.freeze({ glb: vehicleGlb(key), paint: PAINT_CELLS }),
-    ]),
+    ['sedan', 'taxi', 'hatchback-sports', 'suv', 'van', 'truck', 'delivery', 'truck-flat'].map((key) => [key, vehicleBody(key, PAINT_CELLS)]),
   ),
 );
 
@@ -87,8 +93,8 @@ export const CAR_BODIES = Object.freeze(
  * @type {Readonly<Record<string, VehicleBody>>}
  */
 export const SWAP_BODIES = Object.freeze({
-  ...Object.fromEntries(MOTORBIKE_TYPES.map((type) => [type, Object.freeze({ glb: vehicleGlb(type), paint: PAINT_CELLS })])),
-  bus: Object.freeze({ glb: vehicleGlb('bus'), paint: [] }),
+  ...Object.fromEntries(MOTORBIKE_TYPES.map((type) => [type, vehicleBody(type, PAINT_CELLS)])),
+  bus: vehicleBody('bus', []),
 });
 
 /** Debris pieces dropped where a vehicle crashed, with their paint cells. */

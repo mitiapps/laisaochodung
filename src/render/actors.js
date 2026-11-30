@@ -18,6 +18,13 @@
  * - wrecks: a `crashed` car is darkened and tilted, a `fallen` motorbike lies on its side with
  *   its rider lying beside it, and debris lies where the wreck happened.
  *
+ * Vehicle models come at two detail levels (`tools/blender/README.md`): traffic draws the far
+ * `<key>.far.glb` by default, and the `detailSlots` vehicles nearest the player draw the near
+ * `<key>.glb` in sets of their own (names ending in `:near`) once it has loaded. A vehicle turns
+ * near at a distance rank below `detailSlots` and far again at rank `detailSlots +
+ * DETAIL_HYSTERESIS` or beyond, so at most that many are near and none flickers between the two.
+ * With no slots (the software-rendering path) no near file is fetched.
+ *
  * Every vehicle model, wheel and debris piece samples the vehicle palette (`VEHICLE_PALETTE`);
  * stand-ins and riders sample the Mini Characters colour map. A new id fades in by scaling up
  * from its ground point over `FADE_S` (no transparent pass). Paint colours touch only the paint
@@ -72,6 +79,10 @@ const WRECK_SHADE = 0.45;
 const FALLEN_SHADE = 0.8;
 /** Debris pieces dropped by one wreck. */
 const DEBRIS_PER_WRECK = 3;
+/** Nearest vehicles drawn with the near model on a hardware GPU (`renderer.js`). */
+export const DETAIL_SLOTS = 20;
+/** Extra distance ranks a near vehicle keeps its near model before it turns far again. */
+export const DETAIL_HYSTERESIS = 4;
 /** Colour of lit brake lamps and indicators (sRGB). */
 const BRAKE_LIT = 0xff2a1a;
 const INDICATOR_LIT = 0xffa000;
@@ -84,6 +95,12 @@ const INDICATOR_LIT = 0xffa000;
 
 /** @type {ActorAssets} */
 const DEFAULT_ASSETS = { loadModel, loadTexture };
+
+/**
+ * @typedef {object} ActorOptions
+ * @property {number} [detailSlots] Nearest vehicles drawn with the near model (0, the default:
+ *   every vehicle draws the far model and no near file is fetched).
+ */
 
 /**
  * @typedef {object} ActorViews
@@ -204,6 +221,7 @@ class InstancedSet {
  * GLB loads.
  * @typedef {object} CarState
  * @property {InstancedSet} body Body set.
+ * @property {boolean} loaded The GLB has loaded (until then the box car stands in).
  * @property {import('three').Box3} box Model bounds in native units.
  * @property {string} wheelSet Wheel set name.
  * @property {WheelPivot[]} pivots Wheel pivots in native units.
@@ -224,24 +242,28 @@ class InstancedSet {
  * @property {number} sign ±1 from the id: side a wreck tilts or falls to.
  * @property {{x: number, z: number} | null} wreck Where it crashed or fell.
  * @property {number} walk Walk phase (pedestrians).
+ * @property {boolean} near Drawn with the near model (one of the nearest vehicles).
+ * @property {number} d2 Squared distance to the player at the last ranking.
  */
 
 /**
  * Builds the actor views of a map.
  * @param {GameMap} map Map.
+ * @param {ActorOptions} [options] Options.
  * @returns {ActorViews} Views.
  */
-export function buildActors(map) {
-  return createActorViews(map, DEFAULT_ASSETS);
+export function buildActors(map, options) {
+  return createActorViews(map, DEFAULT_ASSETS, options);
 }
 
 /**
  * Builds the actor views of a map with the given asset loaders (tests pass file loaders).
  * @param {GameMap} map Map.
  * @param {ActorAssets} assets Loaders.
+ * @param {ActorOptions} [options] Options.
  * @returns {ActorViews} Views.
  */
-export function createActorViews(map, assets) {
+export function createActorViews(map, assets, { detailSlots = 0 } = {}) {
   const group = new Group();
   group.name = 'actors';
   const vehicles = new Group();
@@ -303,10 +325,11 @@ export function createActorViews(map, assets) {
    * The shared wheel set of a loaded model's wheel geometry: models with the same wheel mesh
    * draw into one set. Disposes the geometry when an equal one already has a set.
    * @param {BufferGeometry} wheel Wheel geometry.
+   * @param {boolean} near The wheel of a near model.
    * @returns {string} Wheel set name.
    */
-  const wheelSetOf = (wheel) => {
-    const name = `wheel:${wheelFingerprint(wheel)}`;
+  const wheelSetOf = (wheel, near) => {
+    const name = `wheel:${wheelFingerprint(wheel)}${near ? ':near' : ''}`;
     set(name, () => wheel, vehiclePalette, 4);
     if (sets.get(name)?.mesh.geometry !== wheel) wheel.dispose();
     return name;
@@ -315,33 +338,38 @@ export function createActorViews(map, assets) {
   /** @type {Map<string, CarState>} */
   const cars = new Map();
   /**
-   * State of a car body, created (and its GLB requested) on first use.
+   * State of a car body at one detail level, created (and its GLB requested) on first use.
    * @param {string} key `CAR_BODIES` key.
+   * @param {boolean} near The near model.
    * @returns {CarState} State.
    */
-  const carState = (key) => {
-    const known = cars.get(key);
+  const carState = (key, near) => {
+    const id = near ? `${key}:near` : key;
+    const known = cars.get(id);
     if (known) return known;
     const spec = CAR_BODIES[key];
+    const glb = near ? spec.glb : (spec.far ?? spec.glb);
     const box = boxCarParts();
     const state = /** @type {CarState} */ ({
-      body: set(`car:${key}`, () => box.body, palette, 1),
+      body: set(`car:${id}`, () => box.body, palette, 1),
+      loaded: false,
       box: box.box,
       wheelSet: 'wheel:unit',
       pivots: box.pivots,
       wheelRadius: box.wheelRadius,
       unitWheelScale: [box.wheelWidth, box.wheelRadius, box.wheelRadius],
     });
-    cars.set(key, state);
+    cars.set(id, state);
     assets
-      .loadModel(spec.glb)
+      .loadModel(glb)
       .then((gltf) => {
         if (disposed) return;
         const parts = modelParts(gltf, spec.paint, CAR_WHEELS);
         state.body.setGeometry(parts.body, vehiclePalette);
         state.box = parts.box;
+        state.loaded = true;
         if (parts.wheel) {
-          state.wheelSet = wheelSetOf(parts.wheel);
+          state.wheelSet = wheelSetOf(parts.wheel, near);
           state.pivots = parts.pivots;
           state.wheelRadius = Math.max(0.05, parts.pivots[0].y);
           state.unitWheelScale = null;
@@ -349,8 +377,22 @@ export function createActorViews(map, assets) {
           state.pivots = [];
         }
       })
-      .catch(failed(`Model ${spec.glb}`));
+      .catch(failed(`Model ${glb}`));
     return state;
+  };
+  /**
+   * The car body to draw: the near model when asked for and loaded (requested on first use),
+   * else the far model.
+   * @param {string} key `CAR_BODIES` key.
+   * @param {boolean} near Near wanted.
+   * @returns {CarState} State.
+   */
+  const carOf = (key, near) => {
+    if (near) {
+      const state = carState(key, true);
+      if (state.loaded) return state;
+    }
+    return carState(key, false);
   };
 
   // Motorbikes, passengers, fallen bikes and the lying rider. Bike geometry is drawn at once;
@@ -368,55 +410,68 @@ export function createActorViews(map, assets) {
   /** @type {Map<string, SwapState>} */
   const swaps = new Map();
   /**
-   * The swap-in model of a key, requested on first use.
+   * The swap-in model of a key at one detail level, requested on first use.
    * @param {string} key `SWAP_BODIES` key.
+   * @param {boolean} [near] The near model.
    * @returns {SwapState} State.
    */
-  const swapState = (key) => {
-    const known = swaps.get(key);
+  const swapState = (key, near = false) => {
+    const id = near ? `${key}:near` : key;
+    const known = swaps.get(id);
     if (known) return known;
     const spec = SWAP_BODIES[key];
+    const glb = near ? spec.glb : (spec.far ?? spec.glb);
     const wheelNodes = key === 'bus' ? CAR_WHEELS : BIKE_WHEELS;
     /** @type {SwapState} */
     const state = { parts: null, wheelSet: null, settled: Promise.resolve(null), waiting: [] };
     state.settled = assets
-      .loadModel(spec.glb)
+      .loadModel(glb)
       .then((gltf) => {
         if (disposed) return null;
         const parts = modelParts(gltf, spec.paint, wheelNodes);
-        if (!parts.wheel) throw new Error(`${spec.glb} lacks its wheel nodes`);
+        if (!parts.wheel) throw new Error(`${glb} lacks its wheel nodes`);
         state.parts = parts;
-        state.wheelSet = wheelSetOf(parts.wheel);
+        state.wheelSet = wheelSetOf(parts.wheel, near);
         for (const swap of state.waiting) swap();
         state.waiting.length = 0;
         return parts;
       })
       .catch((err) => {
-        failed(`Model ${spec.glb}`)(err);
+        failed(`Model ${glb}`)(err);
         return null;
       });
-    swaps.set(key, state);
+    swaps.set(id, state);
     return state;
   };
   /**
    * Loaded parts of a swap-in model, or null while it loads or after a failure.
    * @param {string} key `SWAP_BODIES` key.
+   * @param {boolean} [near] The near model.
    * @returns {ModelParts | null} Parts.
    */
-  const swapParts = (key) => swapState(key).parts;
+  const swapParts = (key, near = false) => swapState(key, near).parts;
+  /**
+   * Whether a swap-in model draws at the near level: near wanted and its parts loaded (requested
+   * on first use). Never touches the near model when not wanted.
+   * @param {string} key `SWAP_BODIES` key.
+   * @param {boolean} near Near wanted.
+   * @returns {boolean} Draw near.
+   */
+  const swapNear = (key, near) => near && swapParts(key, true) !== null;
   /**
    * A set drawn with a key's vehicle model once it loads, and with the procedural stand-in until
    * then (or for good when it fails). The set owns a copy of the body.
    * @param {string} name Set name.
    * @param {string} key `SWAP_BODIES` key.
    * @param {() => BufferGeometry} standIn Stand-in geometry.
+   * @param {boolean} [near] Draw the near model.
    * @returns {InstancedSet} Set.
    */
-  const swapSet = (name, key, standIn) => {
+  const swapSet = (name, key, standIn, near = false) => {
     const existing = sets.get(name);
     if (existing) return existing;
     const s = set(name, standIn, palette, 1);
-    const state = swapState(key);
+    const state = swapState(key, near);
     const swap = () => s.setGeometry(/** @type {ModelParts} */ (state.parts).body.clone(), vehiclePalette);
     if (state.parts) swap();
     else state.waiting.push(swap);
@@ -424,7 +479,8 @@ export function createActorViews(map, assets) {
   };
   /**
    * A rider baked onto a motorbike model's anchor once both the model and the character load,
-   * empty until then. When the model fails, the procedural point stays.
+   * empty until then. When the model fails, the procedural point stays. Near and far models
+   * share their anchors, so one baked rider serves both.
    * @param {string} name Set name.
    * @param {import('./vehicles/motorbike.js').MotorbikeType} type Type.
    * @param {string} character Character GLB.
@@ -494,7 +550,11 @@ export function createActorViews(map, assets) {
     return s;
   };
   const bus = buildBus();
-  const busSet = () => swapSet('bus', 'bus', () => buildBus().body);
+  /**
+   * @param {boolean} near Near model.
+   * @returns {InstancedSet} Bus set.
+   */
+  const busSet = (near) => swapSet(near ? 'bus:near' : 'bus', 'bus', () => buildBus().body, near);
 
   /** @type {{set: () => InstancedSet, box: import('three').Box3 | null}[]} */
   const debris = DEBRIS.map((spec, i) => {
@@ -597,6 +657,8 @@ export function createActorViews(map, assets) {
         sign: hashId(pose.id) % 2 === 0 ? 1 : -1,
         wreck: null,
         walk: 0,
+        near: false,
+        d2: 0,
       };
       agents.set(pose.id, st);
     } else if (st.lookKey !== key) {
@@ -697,7 +759,7 @@ export function createActorViews(map, assets) {
    * @param {number} t Frame time.
    */
   const drawCar = (pose, st, draw, fade, t) => {
-    const k = carState(st.look.body);
+    const k = carOf(st.look.body, st.near);
     const size = k.box.getSize(v);
     const sx = pose.widthM / size.x;
     const sz = pose.lengthM / size.z;
@@ -742,14 +804,15 @@ export function createActorViews(map, assets) {
     const paintB = st.paintB;
     const scaled = bodyM.copy(baseMatrix(draw, fallen ? (Math.PI / 2) * st.sign : 0, 0, fallen ? 0.2 * k : 0, fade)).multiply(m.makeScale(k, k, k));
     const shade = fallen ? FALLEN_SHADE : 1;
-    const model = swapParts(type);
+    const near = !fallen && swapNear(type, st.near);
+    const model = swapParts(type, near);
     if (fallen) {
       swapSet(`fallen:${type}`, type, () => buildMotorbike(type).body).push(scaled, paintA, shade, paintB);
       // The rider lies a body length ahead, turned by the id.
       const lying = baseMatrix(draw, 0, 0, 0, fade).multiply(m.makeTranslation(-0.6 * st.sign, 0, 1.3)).multiply(m.makeRotationY(0.8 * st.sign));
       lyingSet().push(lying, paintA, 1, paintB);
     } else if (model) {
-      swapSet(`bike-body:${type}`, type, () => new BufferGeometry()).push(scaled, paintA, 1, paintB);
+      swapSet(`bike-body:${type}${near ? ':near' : ''}`, type, () => new BufferGeometry(), near).push(scaled, paintA, 1, paintB);
       riderSet(type, st.look.rider).push(scaled, paintA, 1, paintB);
     } else {
       riddenSet(type, st.look.rider).push(scaled, paintA, 1, paintB);
@@ -759,7 +822,7 @@ export function createActorViews(map, assets) {
     if (!fallen && st.look.passenger) pillionSet(type).push(scaled, paintA, 1, paintB);
     const spin = fallen ? 0 : st.distance / k;
     if (model) {
-      modelWheels(model, /** @type {string} */ (swapState(type).wheelSet), scaled, spin, paintA, shade);
+      modelWheels(model, /** @type {string} */ (swapState(type, near).wheelSet), scaled, spin, paintA, shade);
     } else {
       const wheels = unitWheels();
       for (const w of bike.wheels) {
@@ -784,11 +847,12 @@ export function createActorViews(map, assets) {
       .copy(baseMatrix(draw, crashed ? 0.04 * st.sign : 0, 0, 0, fade))
       .multiply(m.makeScale(pose.widthM / BUS_SIZE.widthM, 1, pose.lengthM / BUS_SIZE.lengthM));
     const shade = crashed ? WRECK_SHADE : 1;
-    busSet().push(fit, keep, shade, keep);
+    const near = swapNear('bus', st.near);
+    busSet(near).push(fit, keep, shade, keep);
     const spin = crashed ? 0 : st.distance;
-    const model = swapParts('bus');
+    const model = swapParts('bus', near);
     if (model) {
-      modelWheels(model, /** @type {string} */ (swapState('bus').wheelSet), fit, spin, keep, shade);
+      modelWheels(model, /** @type {string} */ (swapState('bus', near).wheelSet), fit, spin, keep, shade);
     } else {
       const wheels = unitWheels();
       for (const w of bus.wheels) {
@@ -823,11 +887,35 @@ export function createActorViews(map, assets) {
     }
   };
 
+  /** @type {AgentState[]} Vehicles of the current tick, for the distance ranking. */
+  const ranked = [];
+  /**
+   * Picks the vehicles drawn near: ranks this tick's vehicles by distance to the player.
+   * @param {Frame} frame Frame.
+   */
+  const rankDetail = (frame) => {
+    ranked.length = 0;
+    const ex = frame.ego.pos.x;
+    const ez = frame.ego.pos.z;
+    for (const pose of frame.actors) {
+      if (pose.kind === 'pedestrian') continue;
+      const st = stateOf(pose, frame.t);
+      st.d2 = (pose.pos.x - ex) ** 2 + (pose.pos.z - ez) ** 2;
+      ranked.push(st);
+    }
+    ranked.sort((a, b) => a.d2 - b.d2);
+    for (let i = 0; i < ranked.length; i += 1) {
+      if (i < detailSlots) ranked[i].near = true;
+      else if (i >= detailSlots + DETAIL_HYSTERESIS) ranked[i].near = false;
+    }
+  };
+
   return {
     group,
     update(prev, frame, alpha, newTick) {
       const t = frame.t;
       if (newTick) seen.clear();
+      if (newTick && detailSlots > 0) rankDetail(frame);
       for (const s of sets.values()) s.begin();
       for (const pose of frame.actors) {
         const st = stateOf(pose, t);

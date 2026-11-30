@@ -3,7 +3,7 @@
 Every file under `public/models/` and `public/signs/` has a record in
 [`data/credits/credits.json`](../data/credits/credits.json) (`Credit[]`, `src/contracts/catalog.js`).
 `src/render/assets-coverage.test.js` fails when a shipped file lacks a record, a record names a
-missing file, or the model payload reaches 5 MB. The release gate (`scripts/release-check.js`)
+missing file, or the model payload reaches 6 MB. The release gate (`scripts/release-check.js`)
 also fails on any credit whose licence is not on its allowlist, `ALLOWED_LICENCES`: `CC0 1.0` and
 `Apache-2.0`, both free for commercial use with no conditions on the game. A new licence needs a
 deliberate edit there.
@@ -12,12 +12,12 @@ deliberate edit there.
 
 | Files | Source | Licence | Used as |
 | --- | --- | --- | --- |
-| `models/vehicles/scooter.glb`, `underbone.glb`, `sportbike.glb` | Own work, built by [`tools/blender/`](../tools/blender/README.md) | Apache-2.0 | Traffic motorbikes (one per variant) and the player's scooter |
-| `models/vehicles/sedan.glb` | same | Apache-2.0 | Player car (`car-sedan`), traffic `car` |
-| `models/vehicles/taxi.glb`, `hatchback-sports.glb` | same | Apache-2.0 | Traffic `taxi` and `car`; scripted cars (`npc-sedan`, `npc-hatchback`) |
-| `models/vehicles/suv.glb` | same | Apache-2.0 | Traffic `car` |
-| `models/vehicles/van.glb`, `truck.glb`, `delivery.glb`, `truck-flat.glb` | same | Apache-2.0 | Traffic `truck` |
-| `models/vehicles/bus.glb` | same | Apache-2.0 | Traffic `bus` |
+| `models/vehicles/scooter.glb`, `underbone.glb`, `sportbike.glb` (each with its `.far.glb`) | Own work, built by [`tools/blender/`](../tools/blender/README.md) | Apache-2.0 | Traffic motorbikes (one per variant) and the player's scooter |
+| `models/vehicles/sedan.glb`, `sedan.far.glb` | same | Apache-2.0 | Player car (`car-sedan`), traffic `car` |
+| `models/vehicles/taxi.glb`, `hatchback-sports.glb` (each with its `.far.glb`) | same | Apache-2.0 | Traffic `taxi` and `car`; scripted cars (`npc-sedan`, `npc-hatchback`) |
+| `models/vehicles/suv.glb`, `suv.far.glb` | same | Apache-2.0 | Traffic `car` |
+| `models/vehicles/van.glb`, `truck.glb`, `delivery.glb`, `truck-flat.glb` (each with its `.far.glb`) | same | Apache-2.0 | Traffic `truck` |
+| `models/vehicles/bus.glb`, `bus.far.glb` | same | Apache-2.0 | Traffic `bus` |
 | `models/vehicles/debris-bumper.glb`, `debris-door.glb`, `debris-tire.glb` | same | Apache-2.0 | Debris beside a wreck |
 | `models/vehicles/palette.png` | same | Apache-2.0 | The one palette every vehicle model, wheel and debris piece samples |
 | `models/mini-characters/character-male-b.glb`, `character-female-b.glb` | [Kenney Mini Characters 2.0](https://kenney.nl/assets/mini-characters) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | Motorbike riders (`drive` clip baked), the player's rider, fallen riders (`die` clip) |
@@ -52,6 +52,14 @@ against it.
 - No image, texture or glTF extension in the files: every face has flat UVs into one cell of
   `public/models/vehicles/palette.png` (8 × 4 cells), and the game puts one material with that
   palette on every vehicle mesh.
+- Shading comes from the exported normals: curved panels are smooth (resampled curves,
+  multi-segment bevels, round wheels) and only real seams and steps are hard edges. The game
+  uses the normals as they are, with no flat shading and no recomputed normals.
+- Every model but the debris ships at two detail levels with the same nodes, pivots, anchors
+  and size: the near `<key>.glb` and the far `<key>.far.glb`, under the triangle caps of the
+  manifest. The player always drives the near model. Traffic draws the far model, and on a
+  hardware GPU the 20 vehicles nearest the player draw the near one
+  ([architecture](architecture.md#data-flow)). Head and tail lamp lenses are modelled in both.
 
 The scripts are GPL-2.0-or-later, because they call Blender's Python API
 ([`tools/blender/LICENSE`](../tools/blender/LICENSE)); what they generate is own work under the
@@ -60,8 +68,10 @@ game's Apache-2.0 licence.
 #### Rebuilding a model
 
 Edit `tools/blender/models/<key>.py` (or `lib/`), then run from the repository root
-`tools/blender/build.sh <key>` (no key rebuilds the palette and every model) and
-`npx vitest run src/render/vehicles/model-structure.test.js`. `tools/blender/README.md` gives the
+`tools/blender/build.sh <key>`, which writes its near `<key>.glb` and (all but the debris) its
+far `<key>.far.glb` (no key rebuilds the palette and both files of every model), and run
+`npx vitest run src/render/vehicles/model-structure.test.js`, which checks both files and that
+they agree. `tools/blender/README.md` gives the
 headless command, trial output with a render sheet, and the Blender version the files were built
 with. A new model key goes into `tools/blender/manifest.json` first.
 
@@ -90,11 +100,11 @@ out.
 
 ### Adding a model
 
-1. A vehicle: add its key to `tools/blender/manifest.json` and write its script, as in
-   "Rebuilding a model". Any other model: check the licence on the source page itself; it must be
+1. A vehicle: add its key to `tools/blender/manifest.json` with its `triCap` and, unless it is
+   debris, its `farTriCap`, and write its script, as in "Rebuilding a model". Any other model: check the licence on the source page itself; it must be
    on the release gate's allowlist (prefer CC0). Note what you checked.
 2. Copy it under `public/models/` (Blender writes vehicles to `public/models/vehicles/`) and add
-   its `Credit` record.
+   its `Credit` record, one for each of a vehicle's near and far files.
 3. Point a config at it: a player vehicle in `src/render/vehicles/<vehicleId>.js` (registered in
    `src/render/vehicles/index.js`), or a body in `CAR_BODIES` or `SWAP_BODIES` there, with a model
    key that uses it in `resolveLook`.
