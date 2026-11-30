@@ -17,10 +17,10 @@ async function passing() {
       contacts: [{ id: 'email', label: 'Email', text: 'contact@example.com', href: 'mailto:contact@example.com' }],
       donateQr: { src: '/donate/qr.jpg', alt: 'QR' },
     },
-    assetFiles: ['models/car-kit/sedan.glb', 'signs/P.101.svg'],
+    assetFiles: ['models/vehicles/sedan.glb', 'signs/P.101.svg'],
     trafficModels: { motorbike: { kind: 'motorbike' }, bus: { kind: 'car' } },
     credits: [
-      { file: 'models/car-kit/sedan.glb', title: 'Sedan', author: 'Kenney', sourceUrl: 'https://kenney.nl/assets/car-kit', licence: 'CC0 1.0', licenceUrl: 'https://creativecommons.org/publicdomain/zero/1.0/', ownWork: false },
+      { file: 'models/vehicles/sedan.glb', title: 'Sedan', author: 'laisaochodung', sourceUrl: 'https://example.com', licence: 'Apache-2.0', licenceUrl: 'https://www.apache.org/licenses/LICENSE-2.0', ownWork: true },
       { file: 'signs/P.101.svg', title: 'P.101', author: 'laisaochodung', sourceUrl: 'https://example.com', licence: 'Apache-2.0', licenceUrl: 'https://www.apache.org/licenses/LICENSE-2.0', ownWork: true },
     ],
     maps: [
@@ -42,6 +42,19 @@ describe('releaseProblems', () => {
     input.site.donateQr = null;
     input.donateQrExists = false;
     expect(releaseProblems(input)).toEqual([]);
+  });
+
+  it('fails a credit whose licence is not allowed, with or without a donate QR', async () => {
+    for (const donateQr of [{ src: '/donate/qr.jpg', alt: 'QR' }, null]) {
+      const input = await passing();
+      input.site.donateQr = donateQr;
+      input.credits[0].licence = 'CC-BY-NC 4.0';
+      input.credits[1].licence = 'cc0 1.0';
+      expect(releaseProblems(input)).toEqual([
+        'credit models/vehicles/sedan.glb: licence "CC-BY-NC 4.0" is not one of CC0 1.0, Apache-2.0',
+        'credit signs/P.101.svg: licence "cc0 1.0" is not one of CC0 1.0, Apache-2.0',
+      ]);
+    }
   });
 
   it('lists every blocker of a failing release', async () => {
@@ -70,7 +83,7 @@ describe('releaseProblems', () => {
       'map osm-a: OSM map without an OpenStreetMap attribution',
       'data/maps/LICENSE-ODbL.md is missing',
       'map tutorial-a: traffic mix model rickshaw is not in data/traffic/params.yaml',
-      'traffic model taxi: models/car-kit/taxi.glb has no entry in data/credits/credits.json',
+      'traffic model taxi: models/vehicles/taxi.glb has no entry in data/credits/credits.json',
     ]);
   });
 });
@@ -78,7 +91,7 @@ describe('releaseProblems', () => {
 describe('loadReleaseInput', () => {
   it('reads the repo: every shipped asset is credited and every OSM map attributed', async () => {
     const input = await loadReleaseInput();
-    expect(input.assetFiles).toContain('models/car-kit/Textures/colormap.png');
+    expect(input.assetFiles).toContain('models/vehicles/palette.png');
     expect(input.maps.some((m) => m.kind === 'osm')).toBe(true);
     // Left for the maintainer: the sign figure comparison and the site settings.
     for (const p of releaseProblems(input)) expect(p).toMatch(/^(sign drawings not compared|src\/config\/site\.js: )/u);

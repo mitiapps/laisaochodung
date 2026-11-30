@@ -8,7 +8,8 @@
  *   whose drawing was not compared with the official QCVN 41 figure (`figureChecked: null`);
  * - `src/config/site.js` has no contact channel, a malformed contact or donate QR, or a donate QR
  *   whose image is missing from `public/` (the donate QR itself is optional);
- * - a file under `public/models/`, `public/signs/` or `public/audio/` has no entry in `data/credits/credits.json`;
+ * - a file under `public/models/` or `public/signs/` has no entry in `data/credits/credits.json`;
+ * - a credit's licence is not one of `ALLOWED_LICENCES`, so a new licence needs a deliberate edit;
  * - an OSM map has no attribution, or `data/maps/LICENSE-ODbL.md` is missing;
  * - a traffic model key of `data/traffic/params.yaml` or of a map's `traffic.mix` draws with neither
  *   a credited model file nor a procedural builder (a mix key must also be a traffic model).
@@ -19,13 +20,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkSiteConfig, SITE } from '../src/config/site.js';
 import { countUnverified } from '../src/rules/index.js';
-import { KENNEY_BODIES, resolveLook } from '../src/render/vehicles/index.js';
+import { CAR_BODIES, resolveLook } from '../src/render/vehicles/index.js';
 import { MOTORBIKE_TYPES } from '../src/render/vehicles/motorbike.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** Folders under `public/` whose every file needs a credit entry. */
-export const CREDITED_DIRS = Object.freeze(['models', 'signs', 'audio']);
+export const CREDITED_DIRS = Object.freeze(['models', 'signs']);
+
+/** The only licences a credited file may carry: both allow commercial use without conditions on the game. */
+export const ALLOWED_LICENCES = Object.freeze(['CC0 1.0', 'Apache-2.0']);
 
 /** Variants tried per traffic model: more than any model's `variants`, so every look is reached. */
 const LOOK_VARIANTS = 8;
@@ -68,6 +72,11 @@ export function releaseProblems(input) {
   for (const file of input.assetFiles) {
     if (!credited.has(file)) problems.push(`public/${file} has no entry in data/credits/credits.json`);
   }
+  for (const c of input.credits) {
+    if (!ALLOWED_LICENCES.includes(c.licence)) {
+      problems.push(`credit ${c.file}: licence ${JSON.stringify(c.licence)} is not one of ${ALLOWED_LICENCES.join(', ')}`);
+    }
+  }
 
   for (const m of input.maps) {
     if (m.kind === 'osm' && !(typeof m.attribution === 'string' && m.attribution.includes('OpenStreetMap'))) {
@@ -92,7 +101,7 @@ export function releaseProblems(input) {
 
 /**
  * Why a traffic model cannot be drawn, if it cannot: every look it resolves to must be a procedural
- * builder (a motorbike type or the bus) or a Car Kit body whose model file is credited.
+ * builder (a motorbike type or the bus) or a car body whose model file is credited.
  * @param {string} model Model key.
  * @param {'car' | 'motorbike'} kind Actor kind of the model.
  * @param {Set<string>} credited Credited files.
@@ -103,7 +112,7 @@ function modelProblem(model, kind, credited) {
     const look = resolveLook({ id: `npc-${variant}`, kind, model, variant });
     if (look.family === 'bike' && MOTORBIKE_TYPES.includes(look.body)) continue;
     if (look.family === 'bus') continue;
-    const body = look.family === 'kenney' ? KENNEY_BODIES[look.body] : undefined;
+    const body = look.family === 'car' ? CAR_BODIES[look.body] : undefined;
     if (!body) return `look ${look.family}/${look.body} has no builder`;
     if (!credited.has(body.glb)) return `${body.glb} has no entry in data/credits/credits.json`;
   }

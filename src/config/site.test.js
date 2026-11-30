@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { SITE, checkSiteConfig, isContactHref, isEmail, isHttpsUrl, publicAssetUrl } from './site.js';
 
 describe('site config', () => {
-  it('ships a valid config with contacts in preference order and the donate QR off', () => {
+  it('ships a valid config with contacts in preference order and a donate QR', () => {
     expect(checkSiteConfig(SITE)).toEqual([]);
     expect(SITE.contacts.map((c) => c.id)).toEqual(['github', 'email', 'facebook', 'telegram']);
-    expect(SITE.donateQr).toBeNull();
+    expect(SITE.donateQr?.src).toBe('/donate/zalopay-vietqr.jpg');
   });
 
   it('resolves public asset paths under the site base path', () => {
