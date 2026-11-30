@@ -1,30 +1,37 @@
 # Vehicle models in Blender
 
 Scripts that build every vehicle model of the game from scratch, headless, and write them to
-`public/models/vehicles/`. The GLBs and the palette are committed; Blender is not part of
+`public/models/vehicles/`: a detailed near model `<key>.glb` and, for every model but debris, a
+light far model `<key>.far.glb` from the same script. The GLBs and the palette are committed; Blender is not part of
 `npm run build` or CI. Built and checked with **Blender 5.3.0** (glTF exporter 5.3.43).
 
 | Path | What |
 | --- | --- |
 | `manifest.json` | The one list of model keys, families, declared sizes, triangle caps, canonical wheels and palette cells. The Python helpers and `src/render/vehicles/model-structure.test.js` both read it. |
 | `make_palette.py` | Writes `public/models/vehicles/palette.png` from the manifest (standard library only). |
-| `lib/core.py` | Scene reset, the vehicle frame (`V`), manifest access, palette cells and UVs. |
-| `lib/shapes.py` | Builders: `box`, `loft` with `mirror_ring`, `extrude` with `arch` (wheel-arch cut-outs), `cylinder`, `lens` (lamps), `plate`, `panel` (glass), `side_mirror`, `wheel` and `wheel_mesh`, `anchor`, `mirrored` and `pair` (left part plus its mirror), `join`, `finish`. |
-| `lib/export.py` | `export_model`: checks names, caps and cells, bakes transforms, writes the GLB. |
-| `lib/preview.py` | Render sheet (front, left side, rear, three-quarter) for a look check. |
+| `lib/core.py` | Scene reset, the vehicle frame (`V`), manifest access, palette cells and UVs, the detail level (`FAR`) and `detail(...)`. |
+| `lib/shapes.py` | Builders: `box`, `loft` with `mirror_ring`, `extrude` with `arch` (wheel-arch cut-outs), `cylinder`, `lens` (lamps), `plate`, `panel` (glass), `side_mirror`, `door_mirror`, `decal`, `wheel` and `wheel_mesh`, `anchor`, `mirrored` and `pair` (left part plus its mirror), `join`, `recentre`, `finish`; `bevel_segments` gives the default bevel segments. |
+| `lib/export.py` | `export_model`: checks names, caps and cells, bakes transforms, writes the GLB and prints triangles, vertices and vertices per triangle of each mesh. |
+| `lib/preview.py` | Render sheet (front, left side, rear, three-quarter, top), a close three-quarter view, and a sheet of the wheels alone. |
 | `models/<key>.py` | One script per model key. |
-| `build.sh` | Rebuilds the palette and all (or the named) models. |
+| `build.sh` | Rebuilds the palette and the near and far GLBs of all (or the named) models; the debris have a near model only. |
 
 ## Running
 
 ```sh
-tools/blender/build.sh                 # palette and every model
-tools/blender/build.sh sedan scooter   # palette and the named models
+tools/blender/build.sh                 # palette, every near model and every far model
+tools/blender/build.sh sedan scooter   # palette and the near and far models of the named keys
 python3 tools/blender/make_palette.py  # palette only
 
-# One model; --out writes the GLB to a trial folder instead of public/, --preview renders a sheet
+# One model; --out writes the GLB to a trial folder instead of public/, --preview renders the
+# sheet and the close view; --far builds the far model <key>.far.glb instead of <key>.glb
 blender --background --factory-startup --python tools/blender/models/sedan.py -- \
   --out .tmp/blender-trial --preview .tmp/blender-trial
+blender --background --factory-startup --python tools/blender/models/sedan.py -- --far
+
+# The five wheels alone, near above and far below
+blender --background --factory-startup --python-expr "import sys; sys.path.insert(0, 'tools/blender'); \
+  from lib.preview import render_wheel_sheet; render_wheel_sheet('.tmp/blender-trial/wheels.png')"
 npx vitest run src/render/vehicles/model-structure.test.js
 ```
 
@@ -46,7 +53,7 @@ from lib.export import export_model
 from lib.shapes import anchor, box, finish, join, loft, mirror_ring, mirrored, wheel
 
 reset_scene()
-spec = model_spec('sedan')          # size, family, wheel kind, triangle cap
+spec = model_spec('sedan')          # size, family, wheel kind, triangle cap of this detail level
 r = wheel_spec(spec['wheel'])['radius']
 # ... build parts in the vehicle frame, give every face a palette cell ...
 body = finish(join('body', parts))
@@ -59,6 +66,21 @@ export_model('sedan', body, {
 ```
 
 ## Contract
+
+### Near and far models
+
+Each model script builds the near model by default and the far model with `--far`
+(`lib.core.FAR`). Debris has only a near model. Both files of a key obey this whole contract:
+the same nodes, wheel pivots and rider anchors (within 1 mm) and the same size (within 2 %).
+`recentre` counts a wheel as its round tyre, not its polygon, so both levels shift alike. The near
+model is for the agents nearest the player and the player's own vehicle, the far model for every
+other agent. A part that sets the model's extreme in x or z belongs in both levels, never in
+`detail(...)`.
+
+In far mode the builders keep the light recipe: no curve resampling (`smooth` is ignored), one
+bevel segment, 6-segment arches, sharp edges above 35°, the 12- and 10-segment wheels, and parts
+wrapped in `detail(...)` left out (`detail` of a list gives an empty list there, so
+`[*detail([...])]` works at both levels). A script needs no far-specific code beyond `detail`.
 
 ### Frame, units, ground
 
@@ -113,8 +135,12 @@ rotation, scale, matrix or children):
   left one turned half round about the vertical, baked into the mesh (`right=True`), because the
   game overwrites a wheel node's rotation to spin and steer it and draws instanced right wheels as
   the left wheel turned half round.
-- Car, truck and bus wheels: 12 segments, one face shown. Bike wheels: 10 segments, both faces
-  shown, centred on x = 0. Each is 120 triangles, the cap per wheel.
+- Near wheels: car, truck and bus 24 segments, one face shown; bike wheels 20 segments, both
+  faces shown, centred on x = 0. A tyre with a rounded shoulder and a sidewall, a rim lip, a
+  dished rim face (`rim-dark`) with five raised `chrome` spokes and a domed hub cap: 462
+  triangles a car, truck or bus wheel, 460 a bike wheel, under the 500 cap.
+- Far wheels: 12 segments (car, truck, bus) or 10 (bikes) with alternating spoke faces, 120
+  triangles each, the far cap.
 - Front wheels at z > 0, rear at z < 0, left at x > 0, right at x < 0.
 
 ### Rider anchors (bikes)
@@ -171,28 +197,64 @@ the face to the cell centre and fails on a face with no cell.
 ### Shape and budgets
 
 - Model real proportions from profiles and sections (`loft`, `extrude`), with bevels on visible
-  edges, then `finish` (smooth shading, sharp edges above 35°, face-weighted normals). Glass,
-  lamps, number plates (blank, no text), mirrors, grilles and door lines are geometry in their own
-  cells. No brand marks, logos or text.
-- Body triangle caps (the manifest's `triCap`): bike 800, car 1,500, truck group 1,800, bus 2,000,
-  debris 300; wheels 120 each. They come from the 250,000-triangle budget of the 120-agent mix in
-  `src/render/actors-instanced.test.js` (90 motorbikes, 21 cars and taxis, 6 trucks, 3 buses):
-  at the caps the vehicles take 90 × (800 + 240) + 21 × (1,500 + 480) + 6 × (1,800 + 480) +
-  3 × (2,000 + 480) ≈ 156,000 triangles, and the baked riders (Mini Characters of 690–800
-  triangles plus a helmet, one per bike and a pillion on about one in five) about 86,000, which
-  leaves under 10,000 for everything else. Do not raise a cap without redoing this sum. The wheel
-  kinds add up to five wheel sets against the test's 40-set cap; the integrator checks that.
+  edges, then `finish` (smooth shading, sharp edges above 40° in the near model and 35° in the
+  far one, plus edges a builder marked hard, and face-weighted normals). Glass, lamps, number
+  plates (blank, no text), mirrors, grilles and door lines are geometry in their own cells. No
+  brand marks, logos or text.
+- **Smooth curves.** Author a few sections or outline points as control points and pass
+  `smooth=True` to `loft` or `extrude`: the near model inserts points on a centripetal
+  Catmull-Rom spline through them, so authored points, sizes, arch positions and wheel fits hold.
+  Density rule: on a curve of radius above 5 cm neighbouring faces turn by at most 15°, on a
+  smaller one by at most 30°, with at most `max_steps` pieces per authored span (default 2; raise
+  it where the cap allows). Points listed in `corners` (ring points) or `station_corners`
+  (sections), and any point that turns by more than `corner_angle` (55°), stay hard, and listed
+  corners stay sharp edges whatever their angle. A loft's `cell(i, j)` still gets authored
+  indices. Do not use a subdivision-surface modifier on a shell: it shrinks the cage and breaks
+  the size and arch fit.
+- **Bevels.** `box` and `extrude` default to two bevel segments in the near model (`bevel_segments`)
+  and one on parts thinner than 3 cm and in the far model; pass three on large radii (cab and
+  cargo-box corners, a bus roof edge, bumpers). Arches default to 12 segments in the near model.
+  Cylinders thicker than 4 cm take 12–16 segments; exhausts, fork tubes and mirror stalks stay 8.
+- Hard edges only where a real vehicle has one: glass recess, shut lines, lamp housings, bumper
+  splits, cargo-box edges. Thin parts stay at least 2 cm thick and decals keep their offset, so
+  nothing shimmers or z-fights. Spend triangles on curvature, not on small parts; no interior
+  (the glass is opaque), no wipers or aerials.
+- Triangle caps (the manifest's `triCap` for the near body, `farTriCap` for the far body,
+  `wheelTriCap` and `wheelFarTriCap` per wheel):
+
+  | Part | Near | Far |
+  | --- | --- | --- |
+  | Bike body (scooter, underbone, sportbike) | 2,000 | 800 |
+  | Car body (sedan, taxi, hatchback-sports, suv) | 6,000 | 1,500 |
+  | Truck group body (van, truck, delivery, truck-flat) | 6,500 | 1,800 |
+  | Bus body | 8,000 | 2,000 |
+  | Wheel, every kind | 500 | 120 |
+  | Debris | 600 | none |
+
+- The caps come from the 400,000-triangle budget of the 120-agent mix in
+  `src/render/actors-instanced.test.js` (90 motorbikes, 21 cars and taxis, 6 trucks, 3 buses).
+  At most 24 agents are drawn with near models; in the worst case those are the 3 buses, 6 trucks
+  and 15 cars: 3 × (8,000 + 2,000) + 6 × (6,500 + 2,000) + 15 × (6,000 + 2,000) = 201,000. The
+  other 96 are far models: 90 × (800 + 240) + 6 × (1,500 + 480) = 105,480. The baked riders
+  (Mini Characters of 690–800 triangles plus a helmet, one per bike and a pillion on about one in
+  five) take about 86,000, for a total of about 392,500. Do not raise a cap without redoing this
+  sum. A cap is a ceiling, not a target. The wheel kinds make five far wheel sets plus at most
+  five near ones; the integrator checks the set cap.
+- `export_model` prints vertices per triangle for each mesh. A smooth near body comes out near
+  0.9 or less for cars and bikes and 1.1 or less for the truck group and the bus; a much higher
+  number means most edges are split and the body still shades flat.
 - Never use another model, scan or generated mesh as a base, reference layer, bake source or
   texture. Every shape comes from the script.
 
 ### Checks
 
-`src/render/vehicles/model-structure.test.js` reads each GLB listed in the manifest and checks
-the rules above: no extension or image, the node set and translation-only nodes, ground, centre
-and size, triangle caps, every triangle inside one cell, paint-row triangles on paintable bodies
-only, headlamps ahead of tail lamps, wheels on their axles and sides, and bike anchors. A key
-whose GLB is not built yet shows as a todo; a file in the folder that is not in the manifest
-fails.
+`src/render/vehicles/model-structure.test.js` reads each near and far GLB the manifest lists and
+checks the rules above: no extension or image, the node set and translation-only nodes, ground,
+centre and size, the triangle caps of its level, every triangle inside one cell, unit normals that
+never face away from their triangle (a flipped or folded face fails), paint-row triangles on
+paintable bodies only, headlamps ahead of tail lamps, wheels on their axles and sides, and bike
+anchors; and that a key's near and far files agree on nodes, pivots, anchors and size. A file not
+built yet shows as a todo; a file in the folder that is not in the manifest fails.
 
 ## Licence
 

@@ -41,14 +41,43 @@ def args():
     return argv[argv.index('--') + 1:] if '--' in argv else []
 
 
+# Detail level of this build. A model script builds its near model (`<key>.glb`) by default and
+# its far model (`<key>.far.glb`) with a `--far` script argument. In far mode the builders keep
+# the lighter recipe of the far model: no curve resampling, one bevel segment, 12- and 10-segment
+# wheels, and parts wrapped in `detail(...)` left out.
+FAR = '--far' in args()
+
+
+def detail(part):
+    """A part that only the near model carries. `part` is a mesh object, a list of them, or a
+    function that builds one or a list (called in near mode only). Returns it unchanged in near
+    mode. In far mode it removes what was built and returns None for an object or function (which
+    `join` skips) and an empty list for a list, so `[*detail([...])]` works in both modes. A part
+    that sets the model's extreme in x or z belongs in both models, not in `detail`."""
+    if FAR:
+        if callable(part):
+            return None
+        is_list = isinstance(part, (list, tuple))
+        for obj in part if is_list else [part]:
+            if obj is not None:
+                bpy.data.objects.remove(obj, do_unlink=True)
+        return [] if is_list else None
+    return part() if callable(part) else part
+
+
 def model_spec(key):
-    """Manifest entry of a model key, with `key`, `glb` and its family merged in."""
+    """Manifest entry of a model key, with `key`, `glb` (the file of this build's detail level),
+    `cap` (its body triangle cap), `wheelCap` and its family merged in."""
     models = MANIFEST['models']
     if key not in models:
         raise KeyError(f'{key} is not in manifest.json')
     spec = dict(models[key])
     spec['key'] = key
-    spec['glb'] = f"{MANIFEST['dir']}/{key}.glb"
+    if FAR and 'farTriCap' not in spec:
+        raise ValueError(f'{key} has no far model (no farTriCap in manifest.json)')
+    spec['glb'] = f"{MANIFEST['dir']}/{key}{'.far' if FAR else ''}.glb"
+    spec['cap'] = spec['farTriCap'] if FAR else spec['triCap']
+    spec['wheelCap'] = MANIFEST['wheelFarTriCap'] if FAR else MANIFEST['wheelTriCap']
     spec['familySpec'] = MANIFEST['families'][spec['family']]
     return spec
 

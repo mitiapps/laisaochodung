@@ -1,25 +1,42 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """Scooter (xe tay ga): a step-through automatic scooter of the kind that fills Vietnamese streets.
 
-Lofted shapes: the rear body over the engine, the long two-level seat, the front apron and leg
-shield with the headlamp laid onto its nose, and the handlebar cover. A flat floorboard joins them; the
-engine and drive case sit on the left of the rear wheel and the exhaust on the right. The rider's
-`seat` and the passenger's `pillion` anchors are measured off the built seat surface.
+Every painted panel is a loft of rounded cross sections: the rear body over the engine, the
+two-level seat cushion with its domed top and rolled sides, the front apron with its back edge
+rolled in towards the leg shield, the handlebar cowl and the floorboard with its rolled edges. Each
+section is a rounded box or a superellipse from a few numbers (top, bottom, half width, corner
+radii), so the near model resamples the same cage into a smooth surface and the far model keeps
+the cage. The rear body's sections are round from top to underside, and its side covers sweep
+down into the floorboard in a concave curve; the floorboard sweeps up into the leg shield in a
+fillet, has a rounded lower edge and ends in a short dome. The apron's lower edge rounds from its
+back rim into a short flat bottom and turns up round the front wheel in a fillet, so its side
+outline has no corner. The leg shield is a shallow dish inside the apron's back rim, carrying a
+storage pocket with rounded corners and a rolled rim. Round parts (headlamp, mirror heads,
+muffler) are surfaces of revolution, the front fender a crowned strip with rolled edges swept
+round the tyre, thinning at its leading end into a rolled lip, and the drive case a domed loft
+beside the rear wheel. Tubes and stalks shade round, and the curved shells take plain smooth
+normals while small flat parts keep face-weighted ones (`finish_body`). The near wheels shade
+smooth across the tyre. The rider's `seat` and the passenger's `pillion` anchors sit on the
+authored seat profile, so both detail levels put them at the same height.
 """
 
 import math
 import sys
 from pathlib import Path
 
-import bpy
-from mathutils import Vector
+import bmesh
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lib.core import V, VF, model_spec, paint_by, reset_scene, wheel_spec  # noqa: E402
+from mathutils import Vector  # noqa: E402
+
+from lib.core import (  # noqa: E402
+    CELL_ATTR, FAR, V, cell_index, detail, fill_cell, model_spec, new_bmesh, new_object, paint_by, reset_scene,
+    wheel_spec,
+)
 from lib.export import export_model  # noqa: E402
 from lib.shapes import (  # noqa: E402
-    anchor, box, cylinder, decal, door_mirror, extrude, finish, join, lens, loft, mirror_ring, pair, panel, recentre,
+    _catmull_rom, anchor, cylinder, decal, extrude, finish, join, lens, loft, mirror_ring, pair, panel, recentre,
     wheel,
 )
 
@@ -34,161 +51,551 @@ PAINT = 'paint-red'
 # Hip points of the rider and the passenger along the seat (z); heights are measured.
 RIDER_Z = -0.36
 PILLION_Z = -0.78
+NEAR = not FAR
 
 
-def ring(half):
-    return mirror_ring(half)
+def segs(near, far):
+    """A count for the near model and a lighter one for the far model."""
+    return near if NEAR else far
 
 
-def rear_ring(top, bot, w):
-    """Rear body section: a rounded box with a crease along the side."""
-    return ring([(0.0, top), (0.6 * w, top - 0.006), (w, top - 0.05), (1.03 * w, (top + bot) / 2),
-                 (0.82 * w, bot + 0.025), (0.0, bot)])
+def rounded_half(top, bot, w, rt, rb, crown=0.0, n_top=6, n_bot=1):
+    """Left half of a rounded-box cross section, top centre to bottom centre: a crowned top, a top
+    corner of radius `rt` cut into `n_top` faces, a straight side and a bottom corner of radius
+    `rb` cut into `n_bot` faces. The far model cuts the top corner once and leaves the bottom
+    corner square."""
+    n_top = segs(n_top, 1)
+    h = top - bot
+    rt = min(rt, 0.9 * w, 0.6 * h)
+    rb = min(rb, 0.9 * w, 0.35 * h)
+    cxt, cyt = w - rt, top - rt
+    pts = [(0.0, top + crown)]
+    for k in range(n_top + 1):
+        a = 0.5 * math.pi * k / n_top
+        pts.append((cxt + rt * math.sin(a), cyt + rt * math.cos(a)))
+    if FAR:
+        return pts + [(w, bot), (0.0, bot)]
+    cxb, cyb = w - rb, bot + rb
+    for k in range(n_bot + 1):
+        a = 0.5 * math.pi * k / n_bot
+        pts.append((cxb + rb * math.cos(a), cyb - rb * math.sin(a)))
+    return pts + [(0.0, bot)]
 
 
-# Rear body over the engine and the rear wheel, back to front: (z, top, bottom, half width). Its
-# front slopes forward and down into the floorboard tunnel.
-REAR = [(-0.93, 0.70, 0.60, 0.07), (-0.905, 0.725, 0.565, 0.13), (-0.80, 0.735, 0.55, 0.17),
-        (-0.55, 0.725, 0.55, 0.19), (-0.30, 0.71, 0.42, 0.18),
-        (-0.07, 0.68, 0.30, 0.14), (0.0, 0.56, 0.31, 0.12), (0.05, 0.40, 0.31, 0.10)]
+def cushion_half(top, base, w, n=4):
+    """Left half of a seat cushion section, top centre to bottom centre: a domed top that rolls
+    over into a full side (a superellipse quarter from the top centre down to the widest point,
+    a third of the way up), then tucks in to the base. The far model cuts the roll twice."""
+    n = segs(n, 2)
+    mid = base + 0.33 * (top - base)
+    pts = []
+    for k in range(n + 1):
+        a = 0.5 * math.pi * k / n
+        pts.append((w * math.sin(a) ** 0.62, mid + (top - mid) * math.cos(a) ** 0.75))
+    return pts + [(0.93 * w, base), (0.0, base)]
 
 
-def rear_cell(i, j):
-    # Ring edges 4 and 5 run under the side crease: a dark lower panel.
-    return 'trim-black' if j in (4, 5) else PAINT
+def even_half(top, bot, w, n, p_top=3.2, p_bot=2.4, mid=0.45, crown=0.0):
+    """Left half of a rounded cross section with no flat side and no corner, top centre to bottom
+    centre: a superellipse of exponent `p_top` above the widest point (`mid` of the way up from
+    the bottom) and `p_bot` below it, cut into `n` faces of equal length. Even faces keep the
+    face-weighted normals from bunching into a lit crease where a flat side meets a corner."""
+    yc = bot + mid * (top - bot)
+    dense = []
+    for k in range(241):
+        t = math.pi * k / 240
+        c, s = math.cos(t), math.sin(t)
+        p = p_top if c >= 0 else p_bot
+        x = w * abs(s) ** (2 / p)
+        y = yc + (top - yc if c >= 0 else yc - bot) * math.copysign(abs(c) ** (2 / p), c)
+        dense.append((x, y + crown * max(0.0, 1 - (x / w) ** 2) * (c > 0)))
+    run = [0.0]
+    for a, b in zip(dense, dense[1:]):
+        run.append(run[-1] + math.dist(a, b))
+    pts, i = [], 0
+    for k in range(n + 1):
+        goal = run[-1] * k / n
+        while i < len(run) - 2 and run[i + 1] < goal:
+            i += 1
+        f = (goal - run[i]) / max(run[i + 1] - run[i], 1e-9)
+        (x0, y0), (x1, y1) = dense[i], dense[i + 1]
+        pts.append((x0 + f * (x1 - x0), y0 + f * (y1 - y0)))
+    pts[0], pts[-1] = (0.0, pts[0][1]), (0.0, pts[-1][1])
+    return pts
 
 
-rear = loft('rear-body', [(z, rear_ring(t, b, w)) for z, t, b, w in REAR], rear_cell, cap_cell=PAINT)
+def soften_tyre(obj):
+    """Smooth shading round the tyre of a near wheel from `wheel(...)`: clears the sharp mark on
+    edges between two rubber faces, so the rounded shoulder shades round instead of in bands.
+    Positions stay canonical; the far wheel keeps its hard tyre corners."""
+    if FAR:
+        return obj
+    mesh = obj.data
+    cells = mesh.attributes[CELL_ATTR].data
+    sharp = mesh.attributes.get('sharp_edge')
+    if sharp is None:
+        return obj
+    rubber = cell_index('rubber')
+    faces_of = {}
+    for poly in mesh.polygons:
+        for key in poly.edge_keys:
+            faces_of.setdefault(key, []).append(cells[poly.index].value)
+    for edge in mesh.edges:
+        around = faces_of.get(edge.key, [])
+        if len(around) == 2 and all(v == rubber for v in around):
+            sharp.data[edge.index].value = False
+    return obj
 
 
-def seat_ring(top, base, w):
-    return ring([(0.0, top), (0.55 * w, top - 0.008), (w, top - 0.045), (0.92 * w, base), (0.0, base)])
+SOFT_ATTR = 'soft'
 
 
-# Seat: the rider's part, a step, then the passenger's part.
-SEAT = [(-0.88, 0.80, 0.70, 0.10), (-0.84, 0.825, 0.70, 0.135), (-0.58, 0.83, 0.70, 0.15),
-        (-0.47, 0.805, 0.69, 0.15), (-0.18, 0.79, 0.68, 0.145), (-0.07, 0.765, 0.665, 0.11)]
-seat = loft('seat', [(z, seat_ring(t, b, w)) for z, t, b, w in SEAT], 'seat-black')
+def soft(obj):
+    """Marks a part to shade round after `finish` (see `soften`): a thin tube, stalk or grip round
+    its girth whatever the count of its faces, a bevelled block round its edges. Returns it."""
+    attr = obj.data.attributes.new(SOFT_ATTR, 'BOOLEAN', 'FACE')
+    for item in attr.data:
+        item.value = True
+    return obj
 
 
-def apron_ring(top, bot, w, mid_w):
-    return ring([(0.0, top), (0.55 * w, top - 0.006), (w, top - 0.05), (mid_w, (top + bot) / 2 + 0.06),
-                 (0.75 * mid_w, bot + 0.03), (0.0, bot)])
+def soften(body):
+    """After `finish`: clears the sharp mark on edges between two faces of a part marked `soft`
+    that turn by less than 65 degrees, so a tube shades round while its ends stay hard. Removes
+    the mark."""
+    mesh = body.data
+    marks = mesh.attributes.get(SOFT_ATTR)
+    sharp = mesh.attributes.get('sharp_edge')
+    if marks is None:
+        return body
+    if sharp is not None:
+        faces_of = {}
+        for poly in mesh.polygons:
+            if marks.data[poly.index].value:
+                for key in poly.edge_keys:
+                    faces_of.setdefault(key, []).append(poly.normal)
+        limit = math.radians(65)
+        for edge in mesh.edges:
+            around = faces_of.get(edge.key, [])
+            if len(around) == 2 and around[0].angle(around[1], 0.0) < limit:
+                sharp.data[edge.index].value = False
+    mesh.attributes.remove(mesh.attributes[SOFT_ATTR])
+    return body
 
 
-# Front apron and leg shield, back (inner shield) to the nose: (z, top, bottom, top width, side width).
-APRON = [(0.30, 0.99, 0.26, 0.19, 0.215), (0.40, 1.01, 0.30, 0.2, 0.22), (0.52, 0.98, 0.55, 0.17, 0.19),
-         (0.63, 0.94, 0.575, 0.13, 0.15), (0.71, 0.89, 0.60, 0.10, 0.115), (0.745, 0.85, 0.635, 0.07, 0.08)]
-apron = loft('apron', [(z, apron_ring(t, b, w, m)) for z, t, b, w, m in APRON],
-             lambda i, j: 'trim-black' if j in (4, 5) and i < 2 else PAINT,
-             cap_cell=lambda end: 'mid-grey' if end == 'back' else PAINT)
-# Inner leg shield: a mid-grey panel broken by a storage pocket on the left, its dark opening
-# under a lip, and the key switch on the right.
-pocket = join('pocket', [
-    lens('pocket-lid', (0.085, 0.79, 0.293), (0.13, 0.12), 'dark-grey', facing='rear', depth=0.016, bevel=0.0),
-    panel('pocket-mouth', [(0.14, 0.8, 0.281), (0.03, 0.8, 0.281), (0.03, 0.835, 0.281), (0.14, 0.835, 0.281)], 'trim-black'),
-    panel('key-switch', [(-0.065, 0.84, 0.296), (-0.115, 0.84, 0.296), (-0.115, 0.885, 0.296), (-0.065, 0.885, 0.296)], 'chrome'),
-])
+FLAT_GROUP = 'flat'
 
-# Handlebar cover with the instrument panel on its back.
+
+def finish_body(parts, curved):
+    """Joins the parts into the body and shades it (see `finish`). Face-area weighted normals
+    keep the flat faces of the small parts flat (lenses, plates, panels); the curved shells in
+    `curved` keep the plain smooth normals, which turn evenly across their faces of unequal size
+    instead of creasing where a large face meets small ones."""
+    parts = [p for p in parts if p is not None]
+    for obj in parts:
+        if not any(obj is c for c in curved):
+            obj.vertex_groups.new(name=FLAT_GROUP).add(range(len(obj.data.vertices)), 1.0, 'REPLACE')
+    body = finish(join('body', parts), weighted=False)
+    mod = body.modifiers.new('weighted-normals', 'WEIGHTED_NORMAL')
+    mod.keep_sharp = True
+    mod.mode = 'FACE_AREA'
+    mod.vertex_group = FLAT_GROUP
+    return soften(body)
+
+
+def spline_rows(rows, steps, far_skip=()):
+    """Rows of numbers (z first) resampled on a centripetal Catmull-Rom spline through them, span k
+    cut into `steps[k]` pieces (an int applies to every span). The far model keeps the rows, less
+    those in `far_skip`."""
+    if FAR:
+        return [tuple(r) for i, r in enumerate(rows) if i not in far_skip]
+    n = len(rows)
+    steps = steps if isinstance(steps, (list, tuple)) else [steps] * (n - 1)
+    out = []
+    for k in range(n - 1):
+        p1, p2 = list(rows[k]), list(rows[k + 1])
+        p0 = list(rows[k - 1]) if k > 0 else [2 * x - y for x, y in zip(p1, p2)]
+        p3 = list(rows[k + 2]) if k + 2 < n else [2 * x - y for x, y in zip(p2, p1)]
+        out.append(tuple(p1))
+        out.extend(tuple(_catmull_rom(p0, p1, p2, p3, i / steps[k])) for i in range(1, steps[k]))
+    out.append(tuple(rows[-1]))
+    return out
+
+
+def shell(name, rows, ring, steps, cell=PAINT, far_skip=(), **kw):
+    """Mirrored loft through control rows (z, ...): the near model resamples the rows by `steps`
+    and `ring(*row)` gives the left half of each cross section; the far model leaves out the rows
+    in `far_skip`."""
+    sections = [(r[0], mirror_ring(ring(*r))) for r in spline_rows(rows, steps, far_skip)]
+    return loft(name, sections, cell, **kw)
+
+
+def skin(name, rings, cell, cap_start=True):
+    """Surface through rings of vehicle-frame points (a ring of one point is an apex), quads
+    between neighbouring rings. Outward normals; the ends are capped as n-gons unless they are
+    apexes (the first end only with `cap_start`)."""
+    bm = new_bmesh()
+    loops = [[bm.verts.new(V(*p)) for p in ring] for ring in rings]
+    for a, b in zip(loops, loops[1:]):
+        n = max(len(a), len(b))
+        for i in range(n):
+            j = (i + 1) % n
+            if len(a) == 1:
+                bm.faces.new((a[0], b[j], b[i]))
+            elif len(b) == 1:
+                bm.faces.new((a[i], a[j], b[0]))
+            else:
+                bm.faces.new((a[i], a[j], b[j], b[i]))
+    for loop, flip in ((loops[0], True), (loops[-1], False)):
+        if len(loop) > 2 and (cap_start or loop is not loops[0]):
+            bm.faces.new(list(reversed(loop)) if flip else loop)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    fill_cell(bm, bm.faces, cell)
+    return new_object(name, bm)
+
+
+def revolve(name, centre, axis, profile, cells, segments, scale=(1.0, 1.0), cap_start=True):
+    """Round part about `axis` through `centre`: `profile` lists (distance along the axis, radius)
+    from one end to the other (radius 0 is an apex), `cells` names the band after each point.
+    `scale` stretches the section across (x-ish, y-ish) for an oval."""
+    ax = Vector(axis).normalized()
+    u = Vector((1, 0, 0)) if abs(ax.x) < 0.9 else Vector((0, 1, 0))
+    u = (u - ax * u.dot(ax)).normalized()
+    v = ax.cross(u)
+    c = Vector(centre)
+    rings = []
+    for along, radius in profile:
+        if radius == 0:
+            rings.append([tuple(c + ax * along)])
+            continue
+        angles = [2 * math.pi * k / segments for k in range(segments)]
+        rx, ry = radius * scale[0], radius * scale[1]
+        rings.append([tuple(c + ax * along + u * (rx * math.cos(t)) + v * (ry * math.sin(t))) for t in angles])
+    obj = skin(name, rings, cells[0], cap_start=cap_start)
+    bands = list(zip(profile, profile[1:]))
+
+    def rule(centre_pt, _normal):
+        """Cell of the band nearest the face centre, by its distance along and from the axis."""
+        d = Vector(centre_pt) - c
+        along = d.dot(ax)
+        radial = (d - ax * along).length
+        best, cell = None, cells[0]
+        for k, ((a0, r0), (a1, r1)) in enumerate(bands):
+            mid = Vector(((a0 + a1) / 2, (r0 + r1) / 2))
+            dist = (Vector((along, radial / max(scale))) - mid).length
+            if best is None or dist < best:
+                best, cell = dist, cells[k]
+        return cell
+    paint_by(obj, rule)
+    return obj
+
+
+# Rear body over the engine and the rear wheel, back to front: (z, top, bottom, half width). The
+# sections are round all the way from the crowned top to the dark underside. The side covers
+# sweep down under the seat in a concave curve that runs tangent into the floorboard tunnel,
+# whose front rounds off into the floor as a dome.
+REAR = [(-0.935, 0.69, 0.61, 0.06), (-0.91, 0.722, 0.57, 0.125), (-0.80, 0.735, 0.55, 0.17),
+        (-0.55, 0.725, 0.548, 0.19), (-0.32, 0.714, 0.44, 0.182), (-0.16, 0.694, 0.352, 0.163),
+        (-0.01, 0.635, 0.316, 0.14), (0.04, 0.56, 0.312, 0.112), (0.07, 0.46, 0.312, 0.086),
+        (0.088, 0.38, 0.312, 0.055)]
+# The long spans under the seat are cut once more, so the side covers turn evenly into the underside.
+rear = shell('rear-body', REAR, lambda z, t, b, w: even_half(t, b, w, segs(7, 4), mid=0.34, crown=0.004),
+             [1, 1, 2, 2, 1, 1, 1, 1, 1], far_skip=(1, 7, 9))
+# The underside is dark.
+paint_by(rear, lambda c, n: 'trim-black' if n[1] < -0.8 else None)
+
+# Seat: the rider's part, a step, then the passenger's part: (z, top, base, half width), with a
+# low row at each end so the cushion domes over its ends. The anchors are measured on this table.
+SEAT = [(-0.895, 0.77, 0.70, 0.065), (-0.88, 0.80, 0.70, 0.10), (-0.84, 0.825, 0.70, 0.135),
+        (-0.58, 0.83, 0.70, 0.15), (-0.47, 0.805, 0.69, 0.15), (-0.18, 0.79, 0.68, 0.145),
+        (-0.07, 0.765, 0.665, 0.11), (-0.052, 0.735, 0.665, 0.07)]
+seat = shell('seat', SEAT, lambda z, t, b, w: cushion_half(t, b, w, n=3), 1, 'seat-black', far_skip=(0, 1, 7))
+
+# Front apron and leg shield, back (the inner shield) to the nose: (z, top, bottom, half width, top
+# corner radius). The first rows roll the apron's back edge in towards the leg shield; below, the
+# back edge rounds into a short flat bottom above the floor, which turns up in a fillet into the
+# lower edge curving round the front wheel, so the side outline has no corner; the nose closes in a
+# small rounded tip.
+APRON = [(0.2812, 0.9768, 0.302, 0.2018, 0.10), (0.2885, 0.9864, 0.280, 0.2114, 0.108),
+         (0.30, 0.99, 0.268, 0.215, 0.11), (0.325, 0.996, 0.262, 0.218, 0.114), (0.365, 1.005, 0.28, 0.22, 0.12),
+         (0.383, 1.008, 0.315, 0.22, 0.12), (0.40, 1.01, 0.358, 0.22, 0.12), (0.45, 1.0, 0.465, 0.21, 0.12),
+         (0.52, 0.985, 0.55, 0.195, 0.12),
+         (0.63, 0.945, 0.575, 0.155, 0.10), (0.70, 0.90, 0.60, 0.12, 0.08), (0.735, 0.865, 0.625, 0.085, 0.06),
+         (0.752, 0.84, 0.65, 0.045, 0.035)]
+APRON_FAR_SKIP = (0, 1, 3, 4, 5, 7, 11)
+
+
+def apron_half(z, t, b, w, rt):
+    return rounded_half(t, b, w, rt, 0.05, crown=0.006, n_top=4, n_bot=3)
+
+
+apron = shell('apron', APRON, apron_half, 1, far_skip=APRON_FAR_SKIP, cap_back=False)
+# The rider's side of the apron is the inner leg shield: a dish from the apron's back rim in to a
+# centre set forward, steep near the rim and shallow in the middle, so it curves like the front
+# shield. It is mid-grey.
+SHIELD_ROW = next(row for i, row in enumerate(APRON) if NEAR or i not in APRON_FAR_SKIP)
+SHIELD_Z, SHIELD_DEPTH, SHIELD_Y = SHIELD_ROW[0], 0.065, 0.62
+# (fraction of the way out from the centre to the rim, depth as a fraction of SHIELD_DEPTH)
+SHIELD_RINGS = [(1.0, 0.0)]
+
+
+def shield_dish():
+    rim = mirror_ring(apron_half(*SHIELD_ROW))
+    bm = new_bmesh()
+    loops = [[bm.verts.new(V(f * x, SHIELD_Y + f * (y - SHIELD_Y), SHIELD_Z + SHIELD_DEPTH * d)) for x, y in rim]
+             for f, d in SHIELD_RINGS]
+    apex = bm.verts.new(V(0.0, SHIELD_Y, SHIELD_Z + SHIELD_DEPTH))
+    n = len(rim)
+    faces = []
+    for a, b in zip(loops, loops[1:]):
+        faces += [bm.faces.new((a[i], a[(i + 1) % n], b[(i + 1) % n], b[i])) for i in range(n)]
+    faces += [bm.faces.new((loops[-1][i], loops[-1][(i + 1) % n], apex)) for i in range(n)]
+    for face in faces:
+        face.normal_update()
+        if face.normal.dot(V(0, 0, -1)) < 0:
+            face.normal_flip()
+    fill_cell(bm, bm.faces, 'mid-grey')
+    return new_object('leg-shield', bm)
+
+
+def shield_z(x, y):
+    """Depth of the leg shield dish at (x, y), from its rounded-box rim to its centre."""
+    _, t, b, w, _ = SHIELD_ROW
+    s = max(abs(x) / w, (y - SHIELD_Y) / (t - SHIELD_Y) if y > SHIELD_Y else (SHIELD_Y - y) / (SHIELD_Y - b))
+    rings = SHIELD_RINGS + [(0.0, 1.0)]
+    for (f0, d0), (f1, d1) in zip(rings, rings[1:]):
+        if s >= f1:
+            return SHIELD_Z + SHIELD_DEPTH * (d1 + (d0 - d1) * (min(s, 1.0) - f1) / (f0 - f1))
+    return SHIELD_Z + SHIELD_DEPTH
+
+
+leg_shield = shield_dish()
+
+
+def rounded_rect(cx, cy, hw, hh, r, n=2):
+    """Rounded rectangle about (cx, cy), anticlockwise from the top right corner."""
+    pts = []
+    for k, (sx, sy) in enumerate(((1, 1), (-1, 1), (-1, -1), (1, -1))):
+        ox, oy = cx + sx * (hw - r), cy + sy * (hh - r)
+        for i in range(n + 1):
+            a = 0.5 * math.pi * (k + i / n)
+            pts.append((ox + r * math.cos(a), oy + r * math.sin(a)))
+    return pts
+
+
+def pocket_lid():
+    """Storage pocket on the left of the leg shield: a low lid with well rounded corners that
+    follows the curve of the dish, its rim rolling down into the dish, and its dark opening under
+    the top edge."""
+    cx, cy, hw, hh, r = 0.085, 0.79, 0.065, 0.06, 0.026
+    bm = new_bmesh()
+    # (inset, height off the dish towards the rider)
+    loops = [[bm.verts.new(V(x, y, shield_z(x, y) - lift)) for x, y in rounded_rect(cx, cy, hw - inset, hh - inset,
+                                                                                     r - inset, n=1)]
+             for inset, lift in ((0.016, 0.009), (0.0, -0.004))]
+    centre = bm.verts.new(V(cx, cy, shield_z(cx, cy) - 0.009))
+    n = len(loops[0])
+    faces = [bm.faces.new((centre, loops[0][(i + 1) % n], loops[0][i])) for i in range(n)]
+    faces += [bm.faces.new((loops[0][i], loops[0][(i + 1) % n], loops[1][(i + 1) % n], loops[1][i]))
+              for i in range(n)]
+    for face in faces:
+        face.normal_update()
+        if face.normal.dot(V(0, 0, -1)) < 0:
+            face.normal_flip()
+    fill_cell(bm, bm.faces, 'dark-grey')
+    lid = new_object('pocket-lid', bm)
+    slot = [(cx + 0.038, cy + 0.014), (cx - 0.038, cy + 0.014), (cx - 0.038, cy + 0.034), (cx + 0.038, cy + 0.034)]
+    mouth = panel('pocket-mouth', [(x, y, shield_z(x, y) - 0.0115) for x, y in slot], 'trim-black')
+    return join('pocket', [lid, mouth])
+
+
+pocket = detail(pocket_lid)
+
+# Handlebar cowl with the instrument panel on its back: (z, top, bottom, half width).
 BAR_Y = 1.0
-COVER = [(0.34, 1.05, 0.96, 0.15), (0.40, 1.095, 0.955, 0.18), (0.52, 1.10, 0.96, 0.165), (0.58, 1.06, 0.97, 0.1)]
-cover = loft('cover', [(z, ring([(0.0, t), (0.6 * w, t - 0.005), (w, t - 0.035), (0.8 * w, b), (0.0, b)]))
-                       for z, t, b, w in COVER], PAINT)
-paint_by(cover, lambda c, n: 'trim-black' if n[2] < -0.5 else ('glass-light' if n[1] > 0.6 and c[2] < 0.42 else None))
+COWL = [(0.33, 1.035, 0.965, 0.11), (0.37, 1.085, 0.958, 0.17), (0.45, 1.10, 0.955, 0.18), (0.53, 1.095, 0.96, 0.16),
+        (0.585, 1.06, 0.97, 0.10), (0.60, 1.035, 0.975, 0.05)]
+cowl = shell('cowl', COWL, lambda z, t, b, w: rounded_half(t, b, w, 0.045, 0.02, crown=0.004, n_top=3),
+             1, far_skip=(1, 4))
+paint_by(cowl, lambda c, n: 'trim-black' if n[1] < -0.5 else ('glass-light' if n[1] > 0.55 and n[2] < -0.2
+                                                                and c[2] < 0.42 else None))
 
-# Floorboard with its painted side skirts and a dark mat on top.
-floor = box('floor', (0.30, 0.13, 0.62), (0, 0.245, 0.07), PAINT)
-paint_by(floor, lambda c, n: 'dark-grey' if n[1] > 0.7 else ('trim-black' if n[1] < -0.5 else None))
+# Floorboard: a flat deck with rolled edges and a rounded lower edge, sweeping up in a fillet into
+# the leg shield, its underside rising into the leg shield so its open front end stays inside the
+# apron; its back end rounds off in a short dome under the rear body. A black frame with a dark mat
+# on top: (z, top, bottom, half width).
+FLOOR = [(-0.235, 0.342, 0.202, 0.10), (-0.20, 0.355, 0.18, 0.15), (0.08, 0.31, 0.18, 0.15),
+         (0.20, 0.312, 0.19, 0.15), (0.25, 0.33, 0.205, 0.15), (0.285, 0.385, 0.235, 0.15), (0.33, 0.47, 0.29, 0.15)]
+floor = shell('floor', FLOOR, lambda z, t, b, w: rounded_half(t, b, w, 0.045, 0.035, n_top=3, n_bot=3), 1,
+              'trim-black', far_skip=(0, 4), cap_front=False)
+paint_by(floor, lambda c, n: 'dark-grey' if n[1] > 0.8 else None)
 
-# Front fork, mudguard and the front hub cover.
+# Front fork.
 fork = [
-    cylinder(f'fork-{s}', (s * 0.07, R, FRONT_AXLE), (s * 0.06, 0.66, 0.50), 0.02, 'chrome', segments=6, caps=False)
+    soft(cylinder(f'fork-{s}', (s * 0.07, R, FRONT_AXLE), (s * 0.06, 0.66, 0.50), 0.02, 'chrome',
+                  segments=segs(10, 6), caps=False))
     for s in (1, -1)
 ]
-guard_out, guard_in = R + 0.045, R + 0.022
-guard_profile = []
-for k in range(5):
-    a = 0.6 + k * (1.95 / 4)
-    guard_profile.append((FRONT_AXLE + guard_out * math.cos(a), R + guard_out * math.sin(a)))
-for k in reversed(range(5)):
-    a = 0.6 + k * (1.95 / 4)
-    guard_profile.append((FRONT_AXLE + guard_in * math.cos(a), R + guard_in * math.sin(a)))
-mudguard = extrude('mudguard', list(reversed(guard_profile)), 0.12, PAINT)
-# Dark underside facing the tyre.
-paint_by(mudguard, lambda c, n: 'trim-black'
-         if abs(n[0]) < 0.5 and (c[2] - FRONT_AXLE) * n[2] + (c[1] - R) * n[1] < 0 else None)
 
-# Grips, mirrors on stalks.
-grips = pair(cylinder('grip', (0.17, BAR_Y, 0.40), (0.33, BAR_Y, 0.40), 0.02, 'rubber', segments=6, caps=False))
-# Mirror heads: small, with chamfered corners and the glass towards the rider.
+
+def fender():
+    """Front fender following the tyre: a crowned strip whose edges roll under towards the tyre,
+    swept round the axle in steps of about 20 degrees. In the near model the leading end thins
+    and narrows over three rings into a rolled lip, and the trailing end, inside the apron,
+    tapers to a point; the lip stays behind the front of the tyre."""
+    if NEAR:
+        half = [(0.0, 0.057), (0.04, 0.052), (0.062, 0.038), (0.057, 0.021), (0.0, 0.03)]
+    else:
+        half = [(0.0, 0.058), (0.06, 0.045), (0.062, 0.027), (0.0, 0.036)]
+    section = half + [(-x, d) for x, d in reversed(half[1:-1])]
+    a0, sweep = 0.62, 1.9
+
+    def ring(a, f):
+        return [(f * x, R + (R + 0.043 + f * (d - 0.043)) * math.sin(a),
+                 FRONT_AXLE + (R + 0.043 + f * (d - 0.043)) * math.cos(a)) for x, d in section]
+    if FAR:
+        return paint_under(skin('fender', [ring(a0 + k * sweep / 4, 1.0) for k in range(5)], PAINT))
+    # (angle, scale of the section): the leading lip, then the sweep, then the trailing point.
+    lip = [(a0 - 0.035, 0.22), (a0 - 0.012, 0.55), (a0 + 0.03, 0.84)]
+    main = [(a0 + 0.1 + k * (sweep - 0.1) / 5, 1.0) for k in range(6)]
+    rings = [ring(a, f) for a, f in lip + main[:-1] + [(a0 + sweep, 0.6)]]
+    tip = R + 0.045
+    rings.append([(0.0, R + tip * math.sin(a0 + sweep + 0.04), FRONT_AXLE + tip * math.cos(a0 + sweep + 0.04))])
+    return paint_under(skin('fender', rings, PAINT))
+
+
+def paint_under(obj):
+    """Paints the fender's underside facing the tyre dark."""
+    paint_by(obj, lambda c, n: 'trim-black'
+             if (c[2] - FRONT_AXLE) * n[2] + (c[1] - R) * n[1] < -0.3 * math.hypot(c[2] - FRONT_AXLE, c[1] - R)
+             else None)
+    return obj
+
+
+mudguard = fender()
+
+# Grips, and mirrors on stalks.
+grips = pair(soft(cylinder('grip', (0.17, BAR_Y, 0.40), (0.33, BAR_Y, 0.40), 0.02, 'rubber', segments=6,
+                           caps=False)))
+
+
+def mirror_head():
+    """Oval mirror head: a domed back, a rim and the glass towards the rider."""
+    return revolve('mirror-head', (0.305, 1.13, 0.375), (0, 0, 1),
+                   [(-0.007, 0), (-0.01, 0.046), (0.026, 0)], ['glass-light', 'trim-black'], segs(14, 6),
+                   scale=(1.2, 0.85))
+
+
 mirrors = join('mirrors', [
-    pair(cylinder('mirror-stalk', (0.21, 1.05, 0.41), (0.30, 1.12, 0.38), 0.01, 'trim-black', segments=4, caps=False)),
-    door_mirror('mirror-head', (0.31, 1.14, 0.375), size=(0.10, 0.055, 0.025), stalk=False),
+    pair(soft(cylinder('mirror-stalk', (0.21, 1.05, 0.41), (0.295, 1.12, 0.385), 0.009, 'trim-black',
+                       segments=6, caps=False))),
+    pair(mirror_head()),
 ])
 
-
-
-def nose_point(x, y, z):
-    """Decal point on the apron nose, cast inwards along the outward normal of a rounded nose."""
-    return ((x, y, z), (x / 0.1, 0.1, 1))
-
-
-# Lamps: the headlamp laid onto the apron nose and wrapping round it, a lit lens tapering
-# towards its foot inside a dark rim; the front indicators laid onto the apron's upper corners;
-# tail lamp and rear indicators.
-HEAD_ROWS = ((0.735, 0.8), (0.752, 0.84), (0.828, 1.0), (0.845, 1.0))   # (height, width scale)
-headlamp = decal('headlamp', apron, [
-    [nose_point(k * x, y, 0.8) for x in (-0.13, -0.105, 0.0, 0.105, 0.13)] for y, k in HEAD_ROWS
-], lambda r, c: 'headlamp' if r == 1 and c in (1, 2) else 'trim-black', offset=0.006, skirt=None)
+# Round headlamp on the apron nose, tipped a little up: a chrome bezel standing proud of the nose and
+# a domed lens.
+HEAD_AXIS = (0, 0.3, 1)
+headlamp = revolve('headlamp', (0, 0.762, 0.715), HEAD_AXIS,
+                   [(0.0, 0.062), (0.046, 0.053), (0.068, 0)],
+                   ['chrome', 'headlamp'], segs(14, 8), cap_start=False)
+# Front indicators laid onto the apron's upper corners.
 indicator = pair(decal('indicator-front', apron, [
     [((0.12, y, 0.66), (0.85, 0.15, 0.8)), ((0.16, y, 0.61), (0.85, 0.15, 0.8))] for y in (0.875, 0.915)
-], 'indicator', offset=0.012, skirt=None))
+], 'indicator', offset=0.008, skirt=None))
 lamps = [
     headlamp,
     indicator,
     lens('tail-lamp', (0, 0.665, -0.925), (0.16, 0.055), 'tail-lamp', facing='rear', depth=0.04, bevel=0.0),
-    pair(lens('indicator-rear', (0.11, 0.64, -0.905), (0.05, 0.03), 'indicator', facing='rear', depth=0.04, bevel=0.0)),
+    pair(panel('indicator-rear', [(0.135, 0.625, -0.927), (0.085, 0.625, -0.927), (0.085, 0.655, -0.927),
+                                  (0.135, 0.655, -0.927)], 'indicator')),
 ]
 
-# Rear hugger with the number plate, engine and drive case (left), exhaust (right), shock, grab rail.
-hugger = extrude('hugger', [(-0.86, 0.6), (-0.86, 0.38), (-0.83, 0.38), (-0.80, 0.56), (-0.70, 0.56)], 0.08, 'trim-black')
+# Rear hugger with the number plate.
+hugger = extrude('hugger', [(-0.86, 0.6), (-0.86, 0.38), (-0.83, 0.38), (-0.80, 0.56), (-0.70, 0.56)], 0.08,
+                 'trim-black')
 rear_plate = lens('plate-rear', (0, 0.47, -0.868), (0.19, 0.14), 'plate-white', facing='rear', depth=0.012, bevel=0.0)
-engine = extrude('engine', [(-0.70, 0.36), (-0.73, 0.22), (-0.62, 0.17), (-0.22, 0.17), (-0.11, 0.25),
-                            (-0.15, 0.40), (-0.45, 0.47)], 0.11, 'metal-dark', x=0.11)
-paint_by(engine, lambda c, n: 'mid-grey' if n[0] > 0.7 else None)
-exhaust = cylinder('exhaust', (-0.12, 0.24, -0.32), (-0.135, 0.37, -0.86), 0.045, 'dark-grey', segments=6, radius_b=0.05)
-exhaust_tip = cylinder('exhaust-tip', (-0.135, 0.37, -0.86), (-0.137, 0.375, -0.89), 0.034, 'chrome', segments=6)
-shock = cylinder('shock', (0.10, 0.34, -0.66), (0.10, 0.58, -0.56), 0.02, 'chrome', segments=4, caps=False)
+
+
+def drive_case():
+    """Engine and drive case on the left of the rear wheel: a domed cover, oval from the side,
+    round over the rear pulley; its face is mid-grey inside a dark rim."""
+    inner = 0.055
+    # (z, top, bottom, outward bulge)
+    table = [(-0.735, 0.30, 0.25, 0.03), (-0.715, 0.375, 0.19, 0.075), (-0.66, 0.41, 0.172, 0.10),
+             (-0.47, 0.448, 0.168, 0.11), (-0.26, 0.43, 0.175, 0.10),
+             (-0.17, 0.38, 0.19, 0.085), (-0.12, 0.32, 0.215, 0.05), (-0.098, 0.285, 0.238, 0.012)]
+    n = segs(5, 4)
+    sections = []
+    # The far model keeps every other row of the first seven, so both ends stay; the near model
+    # also rounds the front end off into the frame.
+    for z, top, bot, out in (table if NEAR else table[:7:2]):
+        yc, ry = (top + bot) / 2, (top - bot) / 2
+        ring = []
+        for k in range(n + 1):
+            t = math.pi / 2 - math.pi * k / n
+            c, s = math.cos(t), math.sin(t)
+            # A superellipse: a broad, gently domed face with rounded edges.
+            ring.append((inner + out * abs(c) ** 0.6, yc + ry * math.copysign(abs(s) ** 0.8, s)))
+        sections.append((z, ring))
+    obj = loft('drive-case', [(r[0], r[1]) for r in sections], 'metal-dark')
+    paint_by(obj, lambda c, n_: 'mid-grey' if n_[0] > 0.75 else None)
+    return obj
+
+
+engine = drive_case()
+exhaust = revolve('muffler', (-0.125, 0.25, -0.33), (-0.012, 0.13, -0.56),
+                  [(0.0, 0.03), (0.05, 0.047), (0.50, 0.052), (0.58, 0)],
+                  ['dark-grey', 'dark-grey', 'chrome'], segs(8, 6))
+shock = [
+    soft(cylinder('shock-rod', (0.10, 0.34, -0.66), (0.10, 0.58, -0.56), 0.02, 'chrome', segments=segs(6, 4),
+                  caps=False)),
+    *detail([cylinder('shock-spring', (0.10, 0.39, -0.64), (0.10, 0.53, -0.58), 0.03, 'accent-yellow', segments=6,
+                      caps=False)]),
+]
+RAIL_SEGMENTS = 4
 rail = [
-    cylinder('rail-side', (0.16, 0.73, -0.55), (0.14, 0.76, -0.86), 0.014, 'chrome', segments=4, caps=False),
-    cylinder('rail-side-r', (-0.16, 0.73, -0.55), (-0.14, 0.76, -0.86), 0.014, 'chrome', segments=4, caps=False),
-    cylinder('rail-back', (0.145, 0.76, -0.86), (-0.145, 0.76, -0.86), 0.014, 'chrome', segments=4, caps=False),
+    cylinder('rail-side', (0.16, 0.73, -0.55), (0.14, 0.76, -0.86), 0.014, 'chrome', segments=RAIL_SEGMENTS, caps=False),
+    cylinder('rail-side-r', (-0.16, 0.73, -0.55), (-0.14, 0.76, -0.86), 0.014, 'chrome', segments=RAIL_SEGMENTS,
+             caps=False),
+    cylinder('rail-back', (0.145, 0.76, -0.86), (-0.145, 0.76, -0.86), 0.014, 'chrome', segments=RAIL_SEGMENTS,
+             caps=False),
 ]
 
-body = finish(join('body', [rear, seat, apron, pocket, cover, floor, *fork, mudguard, grips, mirrors, *lamps,
-                            hugger, rear_plate, engine, exhaust, exhaust_tip, shock, *rail]))
+# Triangles per part, printed so the budget can be steered towards the painted shells.
+PARTS = {'rear': rear, 'seat': seat, 'apron': apron, 'leg-shield': leg_shield, 'pocket': pocket, 'cowl': cowl,
+         'floor': floor, 'fork': fork, 'fender': mudguard, 'grips': grips, 'mirrors': mirrors, 'lamps': lamps,
+         'hugger': hugger, 'plate': rear_plate, 'engine': engine, 'exhaust': exhaust, 'shock': shock, 'rail': rail}
+
+
+def tris(obj):
+    return sum(len(p.vertices) - 2 for p in obj.data.polygons)
+
+
+for label, part in PARTS.items():
+    objs = [o for o in (part if isinstance(part, list) else [part]) if o is not None]
+    print(f'{KEY} part {label}: {sum(tris(o) for o in objs)} triangles')
+
+body = finish_body([rear, seat, apron, leg_shield, pocket, cowl, floor, *fork, mudguard, grips, mirrors, *lamps,
+                    hugger, rear_plate, engine, exhaust, *shock, *rail],
+                   curved=[rear, seat, apron, leg_shield, cowl, floor, mudguard, engine])
 wheels = {
-    'wheel-front': wheel('wf', 'bike-small', (0, R, FRONT_AXLE)),
-    'wheel-back': wheel('wb', 'bike-small', (0, R, REAR_AXLE)),
+    'wheel-front': soften_tyre(wheel('wf', 'bike-small', (0, R, FRONT_AXLE))),
+    'wheel-back': soften_tyre(wheel('wb', 'bike-small', (0, R, REAR_AXLE))),
 }
 
 
-def seat_height(obj, z):
-    """Top of the seat surface on the centre line at z (vehicle frame), by a ray cast downwards."""
-    bpy.context.view_layer.update()
-    inv = obj.matrix_world.inverted()
-    origin = inv @ V(0, 2.0, z)
-    direction = (inv.to_3x3() @ Vector((0, 0, -1))).normalized()
-    hit, loc, _, _ = obj.ray_cast(origin, direction)
-    if not hit:
-        raise ValueError(f'no seat surface at z = {z}')
-    return VF(obj.matrix_world @ loc)[1]
+def seat_height(z):
+    """Top of the seat on the centre line at z, from the authored seat table, so the near and far
+    models put the anchors at the same height."""
+    for (z0, t0, _, _), (z1, t1, _, _) in zip(SEAT, SEAT[1:]):
+        if z0 <= z <= z1:
+            return t0 + (t1 - t0) * (z - z0) / (z1 - z0)
+    raise ValueError(f'no seat at z = {z}')
 
 
 # The hip joint sits 1 cm above the seat surface, as on the procedural scooter.
-seat_y = round(seat_height(body, RIDER_Z) + 0.01, 3)
-pillion_y = round(seat_height(body, PILLION_Z) + 0.01, 3)
+seat_y = round(seat_height(RIDER_Z) + 0.01, 3)
+pillion_y = round(seat_height(PILLION_Z) + 0.01, 3)
 anchors = {'seat': anchor('seat', (0, seat_y, RIDER_Z)), 'pillion': anchor('pillion', (0, pillion_y, PILLION_Z))}
 dx, dz = recentre([body, *wheels.values(), *anchors.values()])
 print(f'{KEY}: seat [{RIDER_Z + dz:.3f}, {seat_y}], pillion [{PILLION_Z + dz:.3f}, {pillion_y}], shift z {dz:.4f}')

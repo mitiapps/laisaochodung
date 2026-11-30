@@ -4,6 +4,13 @@
 Every builder returns a linked mesh object with the palette material and the cell face attribute
 set on every face. Geometry is written in place (object at the origin), except wheels, whose
 object sits on the axle. Combine parts with `join`, then `finish` for shading.
+
+Curved shells come from a few authored points made smooth by resampling: `loft(smooth=True)` and
+`extrude(smooth=True)` insert points on an interpolating spline (centripetal Catmull-Rom) that
+passes through every authored point, so sizes, arch positions and wheel fits hold. Neighbouring
+faces then turn by at most 15 degrees on a curve of radius above 5 cm and 30 degrees on a smaller
+one. Points listed as corners, and any point that turns by more than `corner_angle`, stay hard.
+Bevels default to two segments in the near model and one in the far model (see `core.FAR`).
 """
 
 import math
@@ -12,16 +19,160 @@ import bmesh
 import bpy
 from mathutils import Matrix, Vector
 
-from .core import V, VF, fill_cell, new_bmesh, new_object, wheel_spec
+from .core import FAR, V, VF, fill_cell, new_bmesh, new_object, wheel_spec
+
+# Edge layer of edges that stay hard whatever their angle; `finish` adds them to the sharp edges.
+HARD_ATTR = 'hard'
+# Object property naming the canonical wheel kind of a wheel node (not exported).
+WHEEL_PROP = 'wheel'
+# Largest turn between neighbouring faces of a resampled curve, by curve radius.
+SMOOTH_TURN = math.radians(15)
+SMALL_TURN = math.radians(30)
+SMALL_RADIUS = 0.05
 
 
 def _finish_bmesh(bm):
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
 
 
-def box(name, size, at, cell, bevel=0.0, segments=1):
-    """Box of `size` (width x, height y, length z) centred on `at`, with optional edge bevel."""
+def bevel_segments(segments, size=None):
+    """Bevel segments of a part: `segments` when given; otherwise one in the far model or on a
+    part thinner than 3 cm, and two in the near model."""
+    if segments is not None:
+        return segments
+    if FAR or (size is not None and min(size) < 0.03):
+        return 1
+    return 2
+
+
+def _sub(a, b):
+    return [x - y for x, y in zip(a, b)]
+
+
+def _dist(a, b):
+    return math.sqrt(sum((x - y) ** 2 for x, y in zip(a, b)))
+
+
+def _turn(a, b, c):
+    """Angle between the directions a to b and b to c (0 when a span is degenerate)."""
+    u, v = _sub(b, a), _sub(c, b)
+    lu, lv = math.sqrt(sum(x * x for x in u)), math.sqrt(sum(x * x for x in v))
+    if lu < 1e-9 or lv < 1e-9:
+        return 0.0
+    cos = sum(x * y for x, y in zip(u, v)) / (lu * lv)
+    return math.acos(max(-1.0, min(1.0, cos)))
+
+
+def _corners_of(points, closed, corners, corner_angle):
+    """Indices of hard points: the listed ones, the ends of an open curve, and sharp turns."""
+    n = len(points)
+    hard = set(i % n for i in corners)
+    if not closed:
+        hard.update((0, n - 1))
+    for i in range(n):
+        if i in hard:
+            continue
+        hard_turn = _turn(points[i - 1], points[i], points[(i + 1) % n]) > corner_angle
+        if hard_turn:
+            hard.add(i)
+    return hard
+
+
+def _span_steps(points, closed, hard, max_steps):
+    """Pieces each span of a curve is cut into, by the density rule."""
+    n = len(points)
+    steps = []
+    for k in range(n if closed else n - 1):
+        a, b = k, (k + 1) % n
+        length = _dist(points[a], points[b])
+        turn = 0.0
+        for i in (a, b):
+            if i not in hard:
+                turn = max(turn, _turn(points[i - 1], points[i], points[(i + 1) % n]))
+        if length < 1e-6 or turn <= 0:
+            steps.append(1)
+            continue
+        limit = SMOOTH_TURN if length / turn > SMALL_RADIUS else SMALL_TURN
+        steps.append(max(1, min(max_steps, math.ceil(turn / limit))))
+    return steps
+
+
+def _grid_steps(curves, closed, hard_sets, max_steps):
+    """Pieces per span shared by parallel curves (the rings of a loft, or its lines along the
+    stations), so the grid stays regular. A span takes the most pieces any curve asks for, among
+    the curves where that span is at least half its longest length: a span that shrinks to
+    nothing, as at a tapered end, shows no facets and does not set the count."""
+    asked = [_span_steps(c, closed, h, max_steps) for c, h in zip(curves, hard_sets)]
+    n = len(curves[0])
+    steps = []
+    for k in range(len(asked[0])):
+        lengths = [_dist(c[k], c[(k + 1) % n]) for c in curves]
+        longest = max(lengths)
+        steps.append(max(a[k] for a, length in zip(asked, lengths) if length >= 0.5 * longest))
+    return steps
+
+
+def _catmull_rom(p0, p1, p2, p3, t):
+    """Centripetal Catmull-Rom point at t in [0, 1] between p1 and p2."""
+    def knot(ti, a, b):
+        return ti + max(_dist(a, b), 1e-9) ** 0.5
+
+    t0 = 0.0
+    t1 = knot(t0, p0, p1)
+    t2 = knot(t1, p1, p2)
+    t3 = knot(t2, p2, p3)
+    u = t1 + (t2 - t1) * t
+
+    def lerp(a, b, ta, tb):
+        w = (u - ta) / (tb - ta)
+        return [x + (y - x) * w for x, y in zip(a, b)]
+
+    a1, a2, a3 = lerp(p0, p1, t0, t1), lerp(p1, p2, t1, t2), lerp(p2, p3, t2, t3)
+    b1, b2 = lerp(a1, a2, t0, t2), lerp(a2, a3, t1, t3)
+    return lerp(b1, b2, t1, t2)
+
+
+def _resample(points, closed, steps, hard):
+    """Curve through `points` with `steps[k] - 1` points inserted in span k. Returns the new
+    points and, for each new span, the index of the authored span it lies on."""
+    n = len(points)
+    out, source = [], []
+    for k, count in enumerate(steps):
+        a, b = k, (k + 1) % n
+        p1, p2 = list(points[a]), list(points[b])
+        out.append(p1)
+        source.append(k)
+        if count <= 1:
+            continue
+        if _dist(p1, p2) < 1e-9:
+            p0 = p3 = p1
+        else:
+            prev, nxt = points[(a - 1) % n], points[(b + 1) % n]
+            p0 = list(prev) if a not in hard and _dist(prev, p1) > 1e-9 else [2 * x - y for x, y in zip(p1, p2)]
+            p3 = list(nxt) if b not in hard and _dist(nxt, p2) > 1e-9 else [2 * x - y for x, y in zip(p2, p1)]
+        for i in range(1, count):
+            out.append(p1 if _dist(p1, p2) < 1e-9 else _catmull_rom(p0, p1, p2, p3, i / count))
+            source.append(k)
+    if not closed:
+        out.append(list(points[-1]))
+    return out, source
+
+
+def _mark_hard(bm, pairs):
+    """Marks the edges between the given vertex pairs hard. The layer is added first: adding a
+    layer invalidates edge references taken before it."""
+    layer = bm.edges.layers.int.get(HARD_ATTR) or bm.edges.layers.int.new(HARD_ATTR)
+    for a, b in pairs:
+        edge = bm.edges.get((a, b))
+        if edge is not None:
+            edge[layer] = 1
+
+
+def box(name, size, at, cell, bevel=0.0, segments=None):
+    """Box of `size` (width x, height y, length z) centred on `at`, with optional edge bevel
+    (segments by `bevel_segments`)."""
     w, h, l = size
+    segments = bevel_segments(segments, size)
     bm = new_bmesh()
     bmesh.ops.create_cube(bm, size=1.0)
     bmesh.ops.scale(bm, vec=Vector((w, l, h)), verts=bm.verts)
@@ -42,13 +193,21 @@ def mirror_ring(half):
     return list(half) + right
 
 
-def loft(name, sections, cell, cap_back=True, cap_front=True, cap_cell=None):
+def loft(name, sections, cell, cap_back=True, cap_front=True, cap_cell=None, smooth=False,
+         corners=(), station_corners=(), corner_angle=55, max_steps=2):
     """Skin through cross sections. `sections` is a list of (z, ring) from the back to the front,
     each ring a closed list of (x, y) points with the same count. Ends are capped as n-gons.
 
     `cell` is one cell name for every face, or a function `cell(i, j)` giving the cell of the
     quad between sections `i` and `i + 1` and ring points `j` and `j + 1`; then the caps take
-    `cap_cell` (a name, or a function of 'back' or 'front')."""
+    `cap_cell` (a name, or a function of 'back' or 'front').
+
+    With `smooth` (near model only), the rings and the stations are control points: points are
+    inserted round each ring and new sections between the stations, on splines through the
+    authored points, by the density rule (at most `max_steps` pieces per span). Ring points in
+    `corners` and sections in `station_corners` stay hard edges, as does any point that turns by
+    more than `corner_angle` degrees. `cell(i, j)` still gets authored indices: an inserted face
+    takes the cell of the authored quad it lies on."""
     if len(sections) < 2:
         raise ValueError('a loft needs two sections')
     per_face = callable(cell)
@@ -56,18 +215,52 @@ def loft(name, sections, cell, cap_back=True, cap_front=True, cap_cell=None):
         raise ValueError(f'{name}: a cell function needs a cap_cell for the caps')
     cap_of = cap_cell if callable(cap_cell) else (lambda end: cap_cell or cell)
     count = len(sections[0][1])
-    bm = new_bmesh()
-    rings = []
-    for z, ring in sections:
+    for _, ring in sections:
         if len(ring) != count:
             raise ValueError(f'{name}: every section needs {count} points')
-        rings.append([bm.verts.new(V(x, y, z)) for x, y in ring])
+    # Grid of vehicle-frame points: grid[s][j] is ring point j of section s.
+    grid = [[(x, y, z) for x, y in ring] for z, ring in sections]
+    ring_src = list(range(count))
+    station_src = list(range(len(sections) - 1))
+    hard_ring, hard_station = set(), set()
+    if smooth and not FAR:
+        limit = math.radians(corner_angle)
+        rings2d = [[(x, y) for x, y, _ in row] for row in grid]
+        hard_sets = [_corners_of(r, True, corners, limit) for r in rings2d]
+        steps = _grid_steps(rings2d, True, hard_sets, max_steps)
+        new_rows = []
+        for row, r2, hard in zip(grid, rings2d, hard_sets):
+            pts, ring_src = _resample(r2, True, steps, hard)
+            new_rows.append([(x, y, row[0][2]) for x, y in pts])
+        grid = new_rows
+        hard_ring = {i for i, k in enumerate(ring_src) if (i == 0 or ring_src[i - 1] != k) and k in set(c % count for c in corners)}
+        lines = [[row[j] for row in grid] for j in range(len(grid[0]))]
+        line_hard = [_corners_of(line, False, station_corners, limit) for line in lines]
+        steps = _grid_steps(lines, False, line_hard, max_steps)
+        new_lines = []
+        for line, hard in zip(lines, line_hard):
+            pts, station_src = _resample(line, False, steps, hard)
+            new_lines.append(pts)
+        grid = [[tuple(new_lines[j][s]) for j in range(len(new_lines))] for s in range(len(new_lines[0]))]
+        first = [s for s in range(len(station_src)) if s == 0 or station_src[s - 1] != station_src[s]]
+        hard_station = {s for s in first if station_src[s] in set(station_corners)}
+    count = len(grid[0])
+    bm = new_bmesh()
+    rings = [[bm.verts.new(V(*p)) for p in row] for row in grid]
+    hard_edges = []
     for s, (a, b) in enumerate(zip(rings, rings[1:])):
         for i in range(count):
             j = (i + 1) % count
             face = bm.faces.new((a[i], a[j], b[j], b[i]))
             if per_face:
-                fill_cell(bm, [face], cell(s, i))
+                fill_cell(bm, [face], cell(station_src[s], ring_src[i]))
+            if i in hard_ring:
+                hard_edges.append((a[i], b[i]))
+    for s in hard_station:
+        ring = rings[s]
+        hard_edges.extend((ring[i], ring[(i + 1) % count]) for i in range(count))
+    if hard_edges:
+        _mark_hard(bm, hard_edges)
     if cap_back:
         face = bm.faces.new(list(reversed(rings[0])))
         if per_face:
@@ -83,9 +276,20 @@ def loft(name, sections, cell, cap_back=True, cap_front=True, cap_cell=None):
     return new_object(name, bm)
 
 
-def extrude(name, profile, width, cell, x=0.0, bevel=0.0):
+def extrude(name, profile, width, cell, x=0.0, bevel=0.0, segments=None, smooth=False, corners=(),
+            corner_angle=55, max_steps=2):
     """Side profile extruded across x. `profile` is a closed outline of (z, y) points; the solid
-    spans `width` centred on `x`."""
+    spans `width` centred on `x`. `bevel` rounds the edges with `segments` (by `bevel_segments`).
+
+    With `smooth` (near model only), the outline is resampled on a spline through its points by
+    the density rule; points in `corners`, and turns above `corner_angle` degrees, stay hard.
+    A smooth extrusion bevels only its hard edges, not the edges along the curve."""
+    segments = bevel_segments(segments, (width,))
+    resampled = smooth and not FAR
+    if resampled:
+        limit = math.radians(corner_angle)
+        hard = _corners_of(profile, True, corners, limit)
+        profile, _ = _resample(profile, True, _span_steps(profile, True, hard, max_steps), hard)
     bm = new_bmesh()
     # Faces are made one by one, not by an extrude operator, so their order (and the exported
     # bytes) is the same on every run.
@@ -98,7 +302,13 @@ def extrude(name, profile, width, cell, x=0.0, bevel=0.0):
         j = (i + 1) % count
         bm.faces.new((left[j], left[i], right[i], right[j]))
     if bevel > 0:
-        bmesh.ops.bevel(bm, geom=list(bm.edges), offset=bevel, segments=1, affect='EDGES', profile=0.5)
+        edges = list(bm.edges)
+        if resampled:
+            _finish_bmesh(bm)
+            bm.normal_update()
+            edges = [e for e in edges if len(e.link_faces) == 2
+                     and e.link_faces[0].normal.angle(e.link_faces[1].normal, 0.0) > math.radians(30)]
+        bmesh.ops.bevel(bm, geom=edges, offset=bevel, segments=segments, affect='EDGES', profile=0.5)
     _finish_bmesh(bm)
     fill_cell(bm, bm.faces, cell)
     return new_object(name, bm)
@@ -151,16 +361,12 @@ def _band(bm, a, b, segments):
     return faces
 
 
-def wheel_mesh(name, kind):
-    """Canonical wheel of a kind from manifest.json, built around its own axle at the origin:
-    axle along x, outer face towards +x, a tyre and a rim with alternating spokes so a spin
-    shows. Car, truck and bus wheels show one face (12 segments); bike wheels show both
-    (10 segments). Both come to 120 triangles."""
-    spec = wheel_spec(kind)
+def _wheel_far(bm, kind, spec):
+    """Far wheel: 12 segments for one face (car, truck, bus), 10 for both faces (bikes), with
+    alternating spoke faces so a spin shows. 120 triangles."""
     segments = 10 if kind.startswith('bike') else 12
     r, w, rim = spec['radius'], spec['width'], spec['rim'] * spec['radius']
     h = w / 2
-    bm = new_bmesh()
     if kind.startswith('bike'):
         rings = [(-(h - 0.1 * w), 0), (-(h - 0.22 * w), rim), (-h, rim), (-h, r), (h, r), (h, rim), (h - 0.22 * w, rim), (h - 0.1 * w, 0)]
         cells = ['spokes', 'chrome', 'rubber', 'rubber', 'rubber', 'chrome', 'spokes']
@@ -176,6 +382,92 @@ def wheel_mesh(name, kind):
         else:
             fill_cell(bm, faces, cell)
     _finish_bmesh(bm)
+
+
+# Near wheel profiles as (axial x, radius) in units of the half width h, the tyre radius r, the
+# rim radius ri and the tyre height t = r - ri, from the inner face to the outer one.
+SPOKES = 5
+
+
+def _near_profile(kind, spec):
+    r, w = spec['radius'], spec['width']
+    ri = spec['rim'] * r
+    h = w / 2
+    t = r - ri
+    if kind.startswith('bike'):
+        # Both faces show: hub cap, dished rim, rim lip, a round-crowned tyre, and back again.
+        # Half profile from the hub out to the crown, with the cell of the band to the next point.
+        half = [(0.75, 0), (0.55, 0.3 * ri), (0.7, ri), (1.0, ri + 0.06 * t), (0.97, ri + 0.58 * t), (0.42, r)]
+        bands = ['chrome', 'rim-dark', 'chrome', 'rubber', 'rubber']
+        rings = [(-ax * h, rad) for ax, rad in half] + [(ax * h, rad) for ax, rad in reversed(half)]
+        cells = bands + ['rubber'] + list(reversed(bands))
+        dishes = [(-1, (-0.55 * h, 0.3 * ri), (-0.7 * h, ri)), (1, (0.55 * h, 0.3 * ri), (0.7 * h, ri))]
+        return rings, cells, dishes
+    # One face shows: a plain inner face, a rounded shoulder (three bands) and sidewall outside,
+    # the rim lip, a dished rim face and a domed hub cap.
+    rings = [(-h, 0), (-h, 0.88 * r), (-h + 0.15 * w, r), (h - 0.2 * w, r), (h - 0.1 * w, 0.99 * r),
+             (h - 0.035 * w, 0.955 * r), (h, 0.89 * r), (h, ri + 0.04 * t), (h - 0.06 * w, ri),
+             (h - 0.24 * w, 0.32 * ri), (h - 0.1 * w, 0)]
+    cells = ['rubber', 'rubber', 'rubber', 'rubber', 'rubber', 'rubber', 'rubber', 'chrome', 'rim-dark', 'chrome']
+    dishes = [(1, (h - 0.24 * w, 0.32 * ri), (h - 0.06 * w, ri))]
+    return rings, cells, dishes
+
+
+def _spokes(bm, dish, h, segments):
+    """Five raised spokes on a dished rim face. `dish` is (side, hub end, rim end) of the dish
+    line in (axial, radius); the spokes stand out towards `side` and stay inside the width."""
+    side, (a_hub, r_hub), (a_rim, r_rim) = dish
+    thick, sink = 0.012, 0.004
+    out = Vector(V(side, 0, 0))
+    for k in range(SPOKES):
+        centre = math.pi / 2 + 2 * math.pi * k / SPOKES
+        ends = []
+        for f, half_width in ((0.0, 0.02), (0.94, 0.028)):
+            rho = r_hub + (r_rim - r_hub) * f
+            ax = a_hub + (a_rim - a_hub) * f
+            top = ax + side * thick
+            top = max(-h + 0.003, min(h - 0.003, top))
+            base = ax - side * sink
+            da = half_width / rho
+            row = []
+            for t in (centre - da, centre + da):
+                c, s_ = math.cos(t), math.sin(t)
+                row.append((bm.verts.new(V(base, rho * c, rho * s_)), bm.verts.new(V(top, rho * c, rho * s_))))
+            ends.append(row)
+        (h0b, h0t), (h1b, h1t) = ends[0]
+        (r0b, r0t), (r1b, r1t) = ends[1]
+        tangent = Vector(V(0, -math.sin(centre), math.cos(centre)))
+        for verts, toward in (((h0t, h1t, r1t, r0t), out), ((h0b, h0t, r0t, r0b), -tangent),
+                              ((h1t, h1b, r1b, r1t), tangent)):
+            face = bm.faces.new(verts)
+            face.normal_update()
+            if face.normal.dot(toward) < 0:
+                face.normal_flip()
+            fill_cell(bm, [face], 'chrome')
+
+
+def _wheel_near(bm, kind, spec):
+    """Near wheel: 24 segments for car, truck and bus (one face shown), 20 for bikes (both
+    faces), a tyre with a rounded shoulder, a rim lip, a dished face with five raised spokes
+    and a hub cap. About 460 triangles."""
+    segments = 20 if kind.startswith('bike') else 24
+    rings, cells, dishes = _near_profile(kind, spec)
+    loops = _revolve(bm, rings, segments)
+    for (a, b), cell in zip(zip(loops, loops[1:]), cells):
+        fill_cell(bm, _band(bm, a, b, segments), cell)
+    _finish_bmesh(bm)
+    for dish in dishes:
+        _spokes(bm, dish, spec['width'] / 2, segments)
+
+
+def wheel_mesh(name, kind):
+    """Canonical wheel of a kind from manifest.json, built around its own axle at the origin:
+    axle along x, outer face towards +x. The near model's wheel is round with spokes (see
+    `_wheel_near`); the far model's is the light 120-triangle wheel (`_wheel_far`). Bike wheels
+    show both faces and are centred on x = 0."""
+    spec = wheel_spec(kind)
+    bm = new_bmesh()
+    (_wheel_far if FAR else _wheel_near)(bm, kind, spec)
     return new_object(name, bm)
 
 
@@ -187,6 +479,7 @@ def wheel(name, kind, at, right=False):
     if abs(at[1] - spec['radius']) > 1e-4:
         raise ValueError(f"{name}: axle height {at[1]} must equal the {kind} tyre radius {spec['radius']}")
     obj = wheel_mesh(name, kind)
+    obj[WHEEL_PROP] = kind
     if right:
         obj.data.transform(Matrix.Rotation(math.pi, 4, 'Z'))
     obj.location = V(*at)
@@ -351,10 +644,13 @@ def decal(name, target, grid, cell, offset=0.01, skirt='trim-black'):
     return new_object(name, bm)
 
 
-def arch(z, radius, y, segments=6, front_to_back=True):
+def arch(z, radius, y, segments=None, front_to_back=True):
     """Points of a wheel-arch cut-out for a side profile of (z, y) points: a half circle over
     the axle at `z`, from bumper line height `y`. Splice it into an `extrude` outline that runs
-    along the sill; `front_to_back` gives the point order of an outline drawn from front to back."""
+    along the sill; `front_to_back` gives the point order of an outline drawn from front to back.
+    `segments` defaults to 12 in the near model (15 degrees a face) and 6 in the far model."""
+    if segments is None:
+        segments = 6 if FAR else 12
     pts = []
     for i in range(segments + 1):
         t = math.pi * i / segments
@@ -377,11 +673,19 @@ def join(name, objs):
 
 def recentre(objs):
     """Moves the objects together so the bounding box of their meshes is centred on x = 0 and
-    z = 0 (vehicle frame); heights stay. Returns the shift (x, z) applied."""
+    z = 0 (vehicle frame); heights stay. A wheel node counts as its round tyre (manifest radius
+    and width), not its polygon, so the near and far models of a key shift alike. Returns the
+    shift (x, z) applied."""
     bpy.context.view_layer.update()
     xs, zs = [], []
     for obj in objs:
         if obj.type != 'MESH':
+            continue
+        if WHEEL_PROP in obj:
+            spec = wheel_spec(obj[WHEEL_PROP])
+            x, _, z = VF(obj.matrix_world.translation)
+            xs += [x - spec['width'] / 2, x + spec['width'] / 2]
+            zs += [z - spec['radius'], z + spec['radius']]
             continue
         for corner in obj.bound_box:
             x, _, z = VF(obj.matrix_world @ Vector(corner))
@@ -395,12 +699,23 @@ def recentre(objs):
     return dx, dz
 
 
-def finish(obj, angle=35, weighted=True):
-    """Smooth shading with sharp edges above `angle` degrees, plus face-weighted normals so flat
-    panels stay flat. The modifier is applied on export."""
+def finish(obj, angle=None, weighted=True):
+    """Smooth shading with sharp edges above `angle` degrees (default 40 in the near model, 35 in
+    the far model) and on edges a builder marked hard, plus face-weighted normals so flat panels
+    stay flat. The modifier is applied on export."""
+    if angle is None:
+        angle = 35 if FAR else 40
     mesh = obj.data
     mesh.shade_smooth()
     mesh.set_sharp_from_angle(angle=math.radians(angle))
+    if mesh.attributes.get(HARD_ATTR) is not None:
+        # Get or create the sharp layer first: adding an attribute can invalidate one already held.
+        sharp = mesh.attributes.get('sharp_edge') or mesh.attributes.new('sharp_edge', 'BOOLEAN', 'EDGE')
+        hard = mesh.attributes[HARD_ATTR]
+        for i, item in enumerate(hard.data):
+            if item.value:
+                sharp.data[i].value = True
+        mesh.attributes.remove(mesh.attributes[HARD_ATTR])
     if weighted and not any(m.type == 'WEIGHTED_NORMAL' for m in obj.modifiers):
         mod = obj.modifiers.new('weighted-normals', 'WEIGHTED_NORMAL')
         mod.keep_sharp = True

@@ -1,7 +1,8 @@
 /**
  * Structure of the vehicle models built by `tools/blender/` (contract in `tools/blender/README.md`,
  * sizes and palette in `tools/blender/manifest.json`): read straight from each GLB, with no
- * renderer code, so the check stays valid whatever loads the files.
+ * renderer code, so the check stays valid whatever loads the files. Every model with a far cap
+ * ships twice, as the near `<key>.glb` and the far `<key>.far.glb`; both obey the same contract.
  */
 
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -19,7 +20,8 @@ const PUBLIC = join(ROOT, 'public');
  * @property {'car' | 'bus' | 'bike' | 'debris'} family Model family.
  * @property {[number, number, number]} size Width (x), height (y), length (z) in metres.
  * @property {string} [wheel] Canonical wheel kind.
- * @property {number} triCap Body triangle cap.
+ * @property {number} triCap Body triangle cap of the near model.
+ * @property {number} [farTriCap] Body triangle cap of the far model; debris has no far model.
  * @property {boolean} paintable Whether the body has paint-row triangles.
  */
 
@@ -30,7 +32,8 @@ const PUBLIC = join(ROOT, 'public');
  * @property {Record<string, {radius: number, width: number, rim: number}>} wheels Canonical wheels.
  * @property {Record<string, {wheelNodes: string[], anchors: string[], lamps: boolean}>} families Families.
  * @property {Record<string, ModelSpec>} models Models by key.
- * @property {number} wheelTriCap Triangle cap of one wheel.
+ * @property {number} wheelTriCap Triangle cap of one near wheel.
+ * @property {number} wheelFarTriCap Triangle cap of one far wheel.
  */
 
 const MANIFEST = /** @type {Manifest} */ (JSON.parse(readFileSync(join(ROOT, 'tools/blender/manifest.json'), 'utf8')));
@@ -110,6 +113,7 @@ function accessor(glb, index) {
 /**
  * @typedef {object} Triangle
  * @property {number[][]} p Corner positions in the model frame.
+ * @property {number[][]} n Corner normals.
  * @property {string | null} cell Palette cell of the triangle, or null when its UVs leave one cell.
  */
 
@@ -163,13 +167,14 @@ function meshNodes(glb) {
       for (const prim of glb.json.meshes[/** @type {number} */ (node.mesh)].primitives) {
         const pos = accessor(glb, prim.attributes.POSITION);
         const uv = accessor(glb, prim.attributes.TEXCOORD_0);
+        const normal = accessor(glb, prim.attributes.NORMAL);
         const idx = prim.indices === undefined ? pos.map((_, i) => i) : accessor(glb, prim.indices).map((r) => r[0]);
         const world = pos.map((p) => [p[0] + at[0], p[1] + at[1], p[2] + at[2]]);
         local.push(...pos);
         positions.push(...world);
         for (let t = 0; t + 2 < idx.length; t += 3) {
           const tri = [idx[t], idx[t + 1], idx[t + 2]];
-          triangles.push({ p: tri.map((i) => world[i]), cell: cellOf(tri.map((i) => uv[i])) });
+          triangles.push({ p: tri.map((i) => world[i]), n: tri.map((i) => normal[i]), cell: cellOf(tri.map((i) => uv[i])) });
         }
       }
       return { name: node.name, at, positions, local, triangles };
@@ -211,19 +216,49 @@ function meanZ(tris, cell) {
  */
 const isPaint = (cell) => cell !== null && PALETTE.cells[cell].cell[1] === PALETTE.paintRow;
 
+/**
+ * @typedef {object} Variant
+ * @property {string} key Model key.
+ * @property {'near' | 'far'} level Detail level.
+ * @property {string} file File name in the model folder.
+ * @property {number} cap Body triangle cap.
+ * @property {number} wheelCap Triangle cap of one wheel.
+ */
+
 const keys = Object.keys(MANIFEST.models);
-const built = keys.filter((key) => existsSync(join(PUBLIC, MANIFEST.dir, `${key}.glb`)));
-const missing = keys.filter((key) => !built.includes(key));
+/** @type {Variant[]} */
+const variants = keys.flatMap((key) => {
+  const spec = MANIFEST.models[key];
+  /** @type {Variant[]} */
+  const list = [{ key, level: 'near', file: `${key}.glb`, cap: spec.triCap, wheelCap: MANIFEST.wheelTriCap }];
+  if (spec.farTriCap !== undefined) {
+    list.push({ key, level: 'far', file: `${key}.far.glb`, cap: spec.farTriCap, wheelCap: MANIFEST.wheelFarTriCap });
+  }
+  return list;
+});
+const isBuilt = (/** @type {Variant} */ v) => existsSync(join(PUBLIC, MANIFEST.dir, v.file));
+const built = variants.filter(isBuilt);
+const missing = variants.filter((v) => !isBuilt(v));
+/** Keys whose near and far files are both built. */
+const pairs = keys.filter((key) => built.filter((v) => v.key === key).length === 2);
 
 describe('vehicle model folder', () => {
-  it('holds only manifest models and the palette', () => {
+  it('holds only manifest models (near and far files) and the palette', () => {
     const dir = join(PUBLIC, MANIFEST.dir);
     const names = existsSync(dir) ? readdirSync(dir) : [];
-    const allowed = new Set([...keys.map((k) => `${k}.glb`), PALETTE.file.split('/').pop()]);
+    const allowed = new Set([...variants.map((v) => v.file), PALETTE.file.split('/').pop()]);
     expect(names.filter((n) => !allowed.has(n))).toEqual([]);
   });
 
-  for (const key of missing) it.todo(`${key} is not built yet`);
+  it('gives every non-debris model a far cap no higher than its near cap, and debris none', () => {
+    for (const [key, spec] of Object.entries(MANIFEST.models)) {
+      if (spec.family === 'debris') expect(spec.farTriCap, key).toBeUndefined();
+      else expect(spec.farTriCap, key).toBeLessThanOrEqual(spec.triCap);
+    }
+    expect(MANIFEST.wheelFarTriCap).toBeLessThanOrEqual(MANIFEST.wheelTriCap);
+  });
+
+  for (const v of missing) it.todo(`${v.file} is not built yet`);
 });
 
 describe('vehicle palette', () => {
@@ -257,10 +292,11 @@ describe('vehicle palette', () => {
   });
 });
 
-describe.each(built)('vehicle model %s', (key) => {
+describe.each(built.map((v) => [v.file, v]))('vehicle model %s', (_, variant) => {
+  const { key, cap, wheelCap } = variant;
   const spec = MANIFEST.models[key];
   const family = MANIFEST.families[spec.family];
-  const glb = readGlb(join(PUBLIC, MANIFEST.dir, `${key}.glb`));
+  const glb = readGlb(join(PUBLIC, MANIFEST.dir, variant.file));
   const meshes = meshNodes(glb);
   const byName = new Map(meshes.map((m) => [m.name, m]));
   const body = byName.get('body');
@@ -306,8 +342,25 @@ describe.each(built)('vehicle model %s', (key) => {
 
   it('keeps the body within its triangle cap, every triangle in one palette cell', () => {
     expect(body).toBeDefined();
-    expect(body?.triangles.length).toBeLessThanOrEqual(spec.triCap);
+    expect(body?.triangles.length).toBeLessThanOrEqual(cap);
     for (const m of meshes) expect(m.triangles.filter((t) => t.cell === null).length, `${m.name} off-cell triangles`).toBe(0);
+  });
+
+  it('has unit normals that never face away from their triangle', () => {
+    for (const m of meshes) {
+      let away = 0;
+      for (const t of m.triangles) {
+        for (const n of t.n) expect(Math.abs(Math.hypot(n[0], n[1], n[2]) - 1), `${m.name} normal length`).toBeLessThanOrEqual(1e-3);
+        const [a, b, c] = t.p;
+        const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        const w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        const face = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+        if (Math.hypot(face[0], face[1], face[2]) < 1e-8) continue;
+        const mean = [0, 1, 2].map((i) => t.n[0][i] + t.n[1][i] + t.n[2][i]);
+        if (face[0] * mean[0] + face[1] * mean[1] + face[2] * mean[2] < 0) away += 1;
+      }
+      expect(away, `${m.name} triangles whose normals face away`).toBe(0);
+    }
   });
 
   it(spec.paintable ? 'has paint-row triangles on the body only' : 'has no paint-row triangles', () => {
@@ -333,7 +386,7 @@ describe.each(built)('vehicle model %s', (key) => {
       expect(w, name).toBeDefined();
       if (!w) continue;
       const local = bounds(w.local);
-      expect(w.triangles.length, name).toBeLessThanOrEqual(MANIFEST.wheelTriCap);
+      expect(w.triangles.length, name).toBeLessThanOrEqual(wheelCap);
       expect(w.positions.length, `${name} matches the first wheel`).toBe(wheels[0]?.positions.length);
       expect(local.size[1] / 2, `${name} radius`).toBeCloseTo(kind.radius, 2);
       expect(local.size[0], `${name} width`).toBeCloseTo(kind.width, 2);
@@ -359,5 +412,30 @@ describe.each(built)('vehicle model %s', (key) => {
       expect(Math.abs(p[2])).toBeLessThan(half);
     }
     expect(seat[2]).toBeGreaterThan(pillion[2]);
+  });
+});
+
+describe.each(pairs)('vehicle model %s, near and far', (key) => {
+  const spec = MANIFEST.models[key];
+  const near = readGlb(join(PUBLIC, MANIFEST.dir, `${key}.glb`));
+  const far = readGlb(join(PUBLIC, MANIFEST.dir, `${key}.far.glb`));
+  /** @type {(glb: Glb) => Map<string, number[]>} */
+  const nodes = (glb) => new Map(glb.json.nodes.map((n) => [n.name, n.translation ?? [0, 0, 0]]));
+
+  it('have the same nodes, with wheel pivots and rider anchors within 1 mm', () => {
+    const a = nodes(near);
+    const b = nodes(far);
+    expect([...b.keys()].sort()).toEqual([...a.keys()].sort());
+    for (const [name, at] of a) {
+      if (name === 'body') continue;
+      const other = b.get(name) ?? [];
+      for (let i = 0; i < 3; i += 1) expect(Math.abs(at[i] - other[i]), `${name} axis ${i}`).toBeLessThanOrEqual(0.001);
+    }
+  });
+
+  it('have the same size within 2 %', () => {
+    const a = bounds(meshNodes(near).flatMap((m) => m.positions));
+    const b = bounds(meshNodes(far).flatMap((m) => m.positions));
+    for (let i = 0; i < 3; i += 1) expect(Math.abs(a.size[i] - b.size[i]) / spec.size[i], `axis ${i}`).toBeLessThanOrEqual(0.02);
   });
 });

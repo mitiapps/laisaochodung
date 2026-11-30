@@ -55,21 +55,22 @@
     "debris": { "wheelNodes": [], "anchors": [], "lamps": false }
   },
   "models": {
-    "scooter": { "family": "bike", "size": [0.72, 1.15, 1.9], "wheel": "bike-small", "triCap": 800, "paintable": true, "pilot": true },
-    "underbone": { "family": "bike", "size": [0.7, 1.1, 1.9], "wheel": "bike-large", "triCap": 800, "paintable": true },
-    "sportbike": { "family": "bike", "size": [0.72, 1.12, 1.9], "wheel": "bike-large", "triCap": 800, "paintable": true },
-    "sedan": { "family": "car", "size": [1.8, 1.47, 4.5], "wheel": "car", "triCap": 1500, "paintable": true, "pilot": true },
-    "taxi": { "family": "car", "size": [1.8, 1.62, 4.5], "wheel": "car", "triCap": 1500, "paintable": true },
-    "hatchback-sports": { "family": "car", "size": [1.8, 1.45, 4.5], "wheel": "car", "triCap": 1500, "paintable": true },
-    "suv": { "family": "car", "size": [1.8, 1.72, 4.5], "wheel": "car", "triCap": 1500, "paintable": true },
-    "van": { "family": "car", "size": [2.1, 2.45, 6.0], "wheel": "truck", "triCap": 1800, "paintable": true },
-    "truck": { "family": "car", "size": [2.1, 2.9, 6.0], "wheel": "truck", "triCap": 1800, "paintable": true },
-    "delivery": { "family": "car", "size": [2.1, 2.3, 6.0], "wheel": "truck", "triCap": 1800, "paintable": true },
-    "truck-flat": { "family": "car", "size": [2.1, 2.25, 6.0], "wheel": "truck", "triCap": 1800, "paintable": true },
-    "bus": { "family": "bus", "size": [2.5, 3.3, 10.5], "wheel": "bus", "triCap": 2000, "paintable": false },
-    "debris-bumper": { "family": "debris", "size": [1.7, 0.32, 0.36], "triCap": 300, "paintable": true },
-    "debris-door": { "family": "debris", "size": [1.05, 0.12, 0.95], "triCap": 300, "paintable": true },
-    "debris-tire": { "family": "debris", "size": [0.62, 0.205, 0.62], "wheel": "car", "triCap": 300, "paintable": false }
+    "scooter": { "family": "bike", "size": [0.72, 1.15, 1.9], "wheel": "bike-small", "triCap": 2000, "farTriCap": 800, "paintable": true },
+    "underbone": { "family": "bike", "size": [0.7, 1.1, 1.9], "wheel": "bike-large", "triCap": 2000, "farTriCap": 800, "paintable": true },
+    "sportbike": { "family": "bike", "size": [0.72, 1.12, 1.9], "wheel": "bike-large", "triCap": 2000, "farTriCap": 800, "paintable": true },
+    "sedan": { "family": "car", "size": [1.8, 1.47, 4.5], "wheel": "car", "triCap": 6000, "farTriCap": 1500, "paintable": true },
+    "taxi": { "family": "car", "size": [1.8, 1.62, 4.5], "wheel": "car", "triCap": 6000, "farTriCap": 1500, "paintable": true },
+    "hatchback-sports": { "family": "car", "size": [1.8, 1.45, 4.5], "wheel": "car", "triCap": 6000, "farTriCap": 1500, "paintable": true },
+    "suv": { "family": "car", "size": [1.8, 1.72, 4.5], "wheel": "car", "triCap": 6000, "farTriCap": 1500, "paintable": true },
+    "van": { "family": "car", "size": [2.1, 2.45, 6.0], "wheel": "truck", "triCap": 6500, "farTriCap": 1800, "paintable": true },
+    "truck": { "family": "car", "size": [2.1, 2.9, 6.0], "wheel": "truck", "triCap": 6500, "farTriCap": 1800, "paintable": true },
+    "delivery": { "family": "car", "size": [2.1, 2.3, 6.0], "wheel": "truck", "triCap": 6500, "farTriCap": 1800, "paintable": true },
+    "truck-flat": { "family": "car", "size": [2.1, 2.25, 6.0], "wheel": "truck", "triCap": 6500, "farTriCap": 1800, "paintable": true },
+    "bus": { "family": "bus", "size": [2.5, 3.3, 10.5], "wheel": "bus", "triCap": 8000, "farTriCap": 2000, "paintable": false },
+    "debris-bumper": { "family": "debris", "size": [1.7, 0.32, 0.36], "triCap": 600, "paintable": true },
+    "debris-door": { "family": "debris", "size": [1.05, 0.12, 0.95], "triCap": 600, "paintable": true },
+    "debris-tire": { "family": "debris", "size": [0.62, 0.205, 0.62], "wheel": "car", "triCap": 600, "paintable": false }
   },
-  "wheelTriCap": 120
+  "wheelTriCap": 500,
+  "wheelFarTriCap": 120
 }

@@ -2,14 +2,22 @@
 """Bus: a 10.5 m low-entry city bus in the green and white livery of Ho Chi Minh City's buses
 (a design choice, not one fleet's exact livery). Fixed colours, not paintable.
 
-The body is the side profile extruded across the width (low floor, near-vertical windscreen,
-wheel arches over two axles), with every edge rounded by a two-step bevel. Horizontal cuts at the
-livery lines split it into the green lower body, a white band with the black window band laid on
-it, a green cant rail band and the white roof. Windows, the two passenger doors on the right
-(kerb) side, the windscreen, the destination sign, lamps, plates and mirrors on arms are panels
-and lenses set just proud of the surface. A roof air-conditioning unit tops it.
+The body is one loft from the rear face to the front face. Each cross section is a rounded box
+(a crowned roof, a large roof-edge radius, straight sides and a rolled skirt) whose side points
+sit on the livery lines, so the green lower body, the white bands, the black window band and the
+green cant rail band under the roof edge are bands of the surface in their own cells. The ends
+fall away in plan and over the roof in quarter curves, so the corners are round seen from any
+side; the wheel arches are cut by raising the bottom of the sections over each axle. The flat
+front and rear faces are the loft's caps. The windscreen, the headlamp clusters and the rear lamp
+columns are decals laid onto the shell, so they wrap round the corners; side windows with rounded
+corners, the two passenger doors on the right (kerb) side, the destination sign, the grilles and
+the plates are panels set just proud of the surface. The green cant stripe and, at the rear, the
+black window band stop where the end corners start. Wrap-around bumpers are a rounded profile
+swept round each end that sinks flush into the sides round the corners, the mirrors are rounded
+heads on curved arms, and a rounded air-conditioning unit tops the roof.
 """
 
+import math
 import sys
 from pathlib import Path
 
@@ -17,10 +25,12 @@ import bmesh
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lib.core import V, VF, model_spec, paint_by, reset_scene, wheel_spec  # noqa: E402
+from lib.core import (  # noqa: E402
+    FAR, V, VF, detail, fill_cell, model_spec, new_bmesh, new_object, paint_by, reset_scene, wheel_spec,
+)
 from lib.export import export_model  # noqa: E402
 from lib.shapes import (  # noqa: E402
-    arch, box, cylinder, door_mirror, extrude, finish, join, lens, pair, panel, plate, recentre, wheel,
+    arch, cylinder, decal, finish, join, loft, mirror_ring, pair, panel, plate, recentre, wheel,
 )
 
 KEY = 'bus'
@@ -28,6 +38,13 @@ reset_scene()
 spec = model_spec(KEY)
 R = wheel_spec(spec['wheel'])['radius']
 WHEEL_W = wheel_spec(spec['wheel'])['width']
+NEAR = not FAR
+
+
+def segs(near, far):
+    """A count (or list) for the near model and a lighter one for the far model."""
+    return near if NEAR else far
+
 
 HALF_W = 1.2              # body half width; the mirrors reach out to the declared 2.5 m
 FRONT, REAR = 5.22, -5.22  # body ends; bumpers and plates stand a few centimetres proud
@@ -36,85 +53,130 @@ REAR_AXLE = -2.4
 ARCH = 0.64               # wheel-arch radius over the axle
 FLOOR = 0.36              # bottom of the body side (low floor)
 ROOF = 3.05
+CROWN = 0.012             # the roof's middle stands this much above its edges
+ROOF_R = 0.22             # roof-edge radius of the cross section
+SKIRT_R = 0.07            # rolled lower edge of the side
 TRACK = HALF_W - WHEEL_W / 2 - 0.03   # wheel centre from the middle, tyre face just inboard
-SCREEN_BASE = 1.2         # windscreen foot on the front face; it rakes back to the roof
-SCREEN_TOP = 2.95
-RAKE = 0.12               # how far the windscreen top sits behind its foot
+# Corners of the ends: plan radius (the side falls away towards the face) and the radius of the
+# roof's fall to the face. Both run on one quarter turn, so they meet in one rounded corner.
+FRONT_PLAN_R, FRONT_ROOF_R = 0.25, 0.2
+REAR_PLAN_R, REAR_ROOF_R = 0.22, 0.25
 
-# Livery lines (heights of the horizontal cuts).
+# Livery lines (heights of ring points on the side).
 GREEN_TOP = 1.26          # green lower body up to here, clear of the arch tops
 WINDOW_BAND = (1.40, 2.60)
-CANT_BAND = (2.72, 2.92)  # green band under the roof edge
+CANT_LOW = 2.72           # green band from here up to where the roof edge starts to curve
 EPS = 0.006               # how far panels stand off the surface
+# Faces round a wheel arch: the near model's loft halves each one again, to 11.25 degrees a face.
+ARCH_SEGS = segs(8, 6)
 
 
-def front_z(y):
-    """z of the front face at height y (vertical below the windscreen foot, raked above)."""
-    if y <= SCREEN_BASE:
-        return FRONT
-    t = min(1.0, (y - SCREEN_BASE) / (SCREEN_TOP - SCREEN_BASE))
-    return FRONT - RAKE * t
+def end_stations(face, plan_r, roof_r, sign):
+    """(z, half width, roof height) of the stations round one end, from the start of the corner
+    on the side to the face; `sign` is 1 at the front, -1 at the rear."""
+    angles = segs([0, 22.5, 45, 67.5, 90], [0, 45, 90])
+    out = []
+    for a in angles:
+        t = math.radians(a)
+        z = face - sign * plan_r * (1 - math.sin(t))
+        out.append((z, HALF_W - plan_r * (1 - math.cos(t)), ROOF - roof_r * (1 - math.cos(t))))
+    return out if sign > 0 else list(reversed(out))
 
 
-def wheel_cutout(zc):
-    """Arch over an axle, front to back, with short vertical sides down to the floor line."""
-    return [(zc + ARCH, FLOOR), *arch(zc, ARCH, R, segments=6), (zc - ARCH, FLOOR)]
+def bottom(z):
+    """Bottom of the section, raised in a half circle over each axle."""
+    for zc in (FRONT_AXLE, REAR_AXLE):
+        d = z - zc
+        if abs(d) <= ARCH + 1e-9:
+            return R + math.sqrt(max(0.0, ARCH * ARCH - d * d))
+    return FLOOR
 
 
-# Side profile (z, y), drawn from the front bottom corner backwards along the floor line, up the
-# rear face, forward along the roof and down the windscreen.
-PROFILE = [
-    (FRONT - 0.03, FLOOR), *wheel_cutout(FRONT_AXLE), *wheel_cutout(REAR_AXLE), (REAR + 0.03, FLOOR),
-    (REAR, FLOOR + 0.1), (REAR, 2.9), (REAR + 0.05, 3.0), (REAR + 0.16, ROOF),
-    (front_z(SCREEN_TOP) - 0.14, ROOF), (front_z(SCREEN_TOP) - 0.03, 3.0), (front_z(SCREEN_TOP), SCREEN_TOP),
-    (FRONT, SCREEN_BASE), (FRONT, FLOOR + 0.1),
-]
-shell = extrude('shell', list(reversed(PROFILE)), 2 * HALF_W, 'bus-green')
+def arch_stations(zc):
+    """Stations over a wheel arch: the floor line just outside it, then the arch points."""
+    zs = [z for z, _ in arch(zc, ARCH, R, segments=ARCH_SEGS)]
+    return [zc + ARCH + 0.03, *zs, zc - ARCH - 0.03]
 
 
-def round_edges(obj, offset, segments=2):
-    """Bevels every edge of an object's mesh in place (a rounded box look), before cells are set."""
-    bm = bmesh.new()
-    bm.from_mesh(obj.data)
-    bmesh.ops.bevel(bm, geom=list(bm.edges), offset=offset, segments=segments, affect='EDGES',
-                    profile=0.5, clamp_overlap=True)
-    bm.to_mesh(obj.data)
-    bm.free()
+rear_end = end_stations(REAR, REAR_PLAN_R, REAR_ROOF_R, -1)
+front_end = end_stations(FRONT, FRONT_PLAN_R, FRONT_ROOF_R, 1)
+# Flat stations just inside each end corner keep the spline of the roof and side straight along
+# the long middle of the body.
+STATIONS = [*rear_end, (rear_end[-1][0] + 0.15, HALF_W, ROOF)]
+STATIONS += [(z, HALF_W, ROOF) for z in sorted(arch_stations(REAR_AXLE))]
+STATIONS += [(z, HALF_W, ROOF) for z in sorted(arch_stations(FRONT_AXLE))]
+STATIONS += [(front_end[0][0] - 0.15, HALF_W, ROOF), *front_end]
+STATIONS.sort()
+
+# Bands of a half ring, top centre down to bottom centre: the cell of the span after each point.
+ROOF_BAND, CANT, WHITE, WINDOW, GREEN, SKIRT, UNDER = 'roof', 'cant', 'white', 'window', 'green', 'skirt', 'under'
 
 
-def cut_at_heights(obj, heights):
-    """Splits the mesh along horizontal planes, so a livery line runs on a real edge."""
-    bm = bmesh.new()
-    bm.from_mesh(obj.data)
-    for y in heights:
-        geom = list(bm.verts) + list(bm.edges) + list(bm.faces)
-        bmesh.ops.bisect_plane(bm, geom=geom, dist=1e-5, plane_co=V(0, y, 0), plane_no=V(0, 1, 0))
-    bm.to_mesh(obj.data)
-    bm.free()
+def half_section(hw, top, bot):
+    """Left half of the cross section, top centre to bottom centre, with the band of each span."""
+    rr = min(ROOF_R, top - CANT_LOW - 0.03)
+    cx, cy = hw - rr, top - rr
+    pts = [((0.0, top + CROWN), ROOF_BAND), ((0.5 * cx, top + 0.6 * CROWN), ROOF_BAND)]
+    for a in segs([90, 60, 30], [90, 45]):
+        t = math.radians(a)
+        pts.append(((cx + rr * math.cos(t), cy + rr * math.sin(t)), ROOF_BAND))
+    pts += [((hw, cy), CANT), ((hw, CANT_LOW), WHITE), ((hw, WINDOW_BAND[1]), WINDOW),
+            ((hw, WINDOW_BAND[0]), WHITE), ((hw, GREEN_TOP), GREEN), ((hw, bot + SKIRT_R), SKIRT)]
+    if NEAR:
+        k = 1 - math.sqrt(0.5)
+        pts.append(((hw - SKIRT_R * k, bot + SKIRT_R * k), SKIRT))
+    pts += [((hw - SKIRT_R, bot), UNDER), ((0.0, bot), None)]
+    return pts
 
 
-round_edges(shell, 0.06)
-cut_at_heights(shell, [GREEN_TOP, *CANT_BAND])
+HALF_BANDS = [band for _, band in half_section(HALF_W, ROOF, FLOOR)]
+HALF = len(HALF_BANDS)
+RING = 2 * HALF - 2
+SECTIONS = [(z, mirror_ring([p for p, _ in half_section(hw, top, bottom(z))])) for z, hw, top in STATIONS]
+ZS = [z for z, _, _ in STATIONS]
 
 
 def in_arch(z):
-    return any(abs(z - zc) < ARCH + 0.05 for zc in (FRONT_AXLE, REAR_AXLE))
+    return any(abs(z - zc) < ARCH + 0.02 for zc in (FRONT_AXLE, REAR_AXLE))
 
 
-def shell_cell(c, n):
-    x, y, z = c
-    if n[1] < -0.6:
-        return 'trim-black'                       # underside and arch ceilings
-    if abs(n[0]) < 0.5 and y < 1.2 and in_arch(z):
-        return 'trim-black'                       # inside the wheel arches
-    if y < GREEN_TOP:
-        return 'bus-green'
-    if CANT_BAND[0] <= y < CANT_BAND[1]:
-        return 'bus-green'
-    return 'white'
+BAND_CELLS = {ROOF_BAND: 'white', CANT: 'bus-green', WHITE: 'white', WINDOW: 'trim-black', GREEN: 'bus-green',
+              SKIRT: 'bus-green', UNDER: 'trim-black'}
 
 
-paint_by(shell, shell_cell)
+def body_cell(i, j):
+    """Cell of the loft quad between stations i and i + 1, ring edge j."""
+    band = HALF_BANDS[j if j < HALF - 1 else RING - 1 - j]
+    z = (ZS[i] + ZS[i + 1]) / 2
+    if band == SKIRT and in_arch(z):
+        return 'trim-black'                  # rolled lip into the wheel arch
+    front_corner, rear_corner = z > FRONT - FRONT_PLAN_R, z < REAR + REAR_PLAN_R
+    # The cant stripe narrows as the roof falls round the end corners, so it stops square where
+    # they start; the window band stops at the rear corner too, beside the last pane, and goes
+    # round the front corner only as the black pillar beside the windscreen.
+    if band == CANT and (front_corner or rear_corner):
+        return 'white'
+    if band == WINDOW and rear_corner:
+        return 'white'
+    return BAND_CELLS[band]
+
+
+shell = loft('shell', SECTIONS, body_cell, cap_cell='white', smooth=True, max_steps=2)
+
+
+def split_caps(obj):
+    """Cuts the end faces along the top of the green, so the faces carry the livery line."""
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    geom = list(bm.verts) + list(bm.edges) + list(bm.faces)
+    bmesh.ops.bisect_plane(bm, geom=geom, dist=1e-5, plane_co=V(0, GREEN_TOP, 0), plane_no=V(0, 1, 0))
+    bm.to_mesh(obj.data)
+    bm.free()
+
+
+split_caps(shell)
+paint_by(shell, lambda c, n: ('bus-green' if c[1] < GREEN_TOP else 'white')
+         if abs(n[2]) > 0.999 and abs(c[2]) > FRONT - 1e-3 else None)
 
 
 def facing(obj, axis, sign):
@@ -124,113 +186,383 @@ def facing(obj, axis, sign):
     return obj
 
 
-def side_panel(name, z0, z1, y0, y1, cell, side=1, depth=1):
+def rounded_rect(x0, x1, y0, y1, r):
+    """Outline of a rectangle with rounded corners in (u, y), anticlockwise from bottom left: a
+    quarter circle of three faces a corner in the near model, square corners in the far one."""
+    if FAR:
+        return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    out = []
+    for cx, cy, a0 in ((x1 - r, y0 + r, 270), (x1 - r, y1 - r, 0), (x0 + r, y1 - r, 90), (x0 + r, y0 + r, 180)):
+        for k in range(4):
+            t = math.radians(a0 + 30 * k)
+            out.append((cx + r * math.cos(t), cy + r * math.sin(t)))
+    return out
+
+
+def side_panel(name, z0, z1, y0, y1, cell, side=1, depth=1, r=0.0):
     """Flat panel on a body side between z0 and z1 and heights y0 to y1; `side` 1 is the left
-    (+x), -1 the right. `depth` steps it further out for layered panels."""
+    (+x), -1 the right. `depth` steps it further out for layered panels; `r` rounds the corners."""
     x = side * (HALF_W + EPS * depth)
-    return facing(panel(name, [(x, y0, z0), (x, y0, z1), (x, y1, z1), (x, y1, z0)], cell), 0, side)
+    pts = [(x, y, z) for z, y in rounded_rect(z0, z1, y0, y1, r)] if r else \
+        [(x, y0, z0), (x, y0, z1), (x, y1, z1), (x, y1, z0)]
+    return facing(panel(name, pts, cell), 0, side)
 
 
-def face_panel(name, x0, x1, y0, y1, cell, rear=False, depth=1):
-    """Flat panel on the front face (following the windscreen rake) or the rear face."""
-    def z(y):
-        return REAR - EPS * depth if rear else front_z(y) + EPS * depth
-    pts = [(x1, y0, z(y0)), (x0, y0, z(y0)), (x0, y1, z(y1)), (x1, y1, z(y1))]
+def face_panel(name, x0, x1, y0, y1, cell, rear=False, depth=1, r=0.0):
+    """Flat panel on the front or the rear face."""
+    z = REAR - EPS * depth if rear else FRONT + EPS * depth
+    pts = [(x, y, z) for x, y in rounded_rect(x0, x1, y0, y1, r)] if r else \
+        [(x1, y0, z), (x0, y0, z), (x0, y1, z), (x1, y1, z)]
     return facing(panel(name, pts, cell), 2, -1 if rear else 1)
+
+
+# Points round the end corners for decals: the corner is a quarter circle in plan.
+def corner_point(face, plan_r, sign, phi, y, side=1):
+    """Point on the plan corner at `phi` degrees from straight ahead (0 on the face, 90 on the
+    side), with the outward direction, for one end (`sign` 1 front, -1 rear) and side."""
+    t = math.radians(phi)
+    cx, cz = HALF_W - plan_r, face - sign * plan_r
+    out = (side * math.sin(t), 0.0, sign * math.cos(t))
+    return (side * cx + plan_r * out[0], y, cz + plan_r * out[2]), out
+
+
+def end_columns(face, plan_r, sign, xs, phis, ys, both=True):
+    """Decal columns across an end: flat columns at `xs` (left side, inner to outer), then
+    corner columns at `phis`; with `both`, mirrored to the right side so the decal spans the
+    face. Returns the grid rows."""
+    left = [[((x, y, face), (0, 0, sign)) for y in ys] for x in xs]
+    left += [[corner_point(face, plan_r, sign, phi, y) for y in ys] for phi in phis]
+    cols = left
+    if both:
+        right = [[((-p[0], p[1], p[2]), (-o[0], o[1], o[2])) for p, o in col] for col in reversed(left)
+                 if col[0][0][0] > 1e-9]
+        cols = right + left
+    return [list(r) for r in zip(*cols)]
+
+
+def round_columns(rows, pulls):
+    """Rounds the corners of a decal grid from `end_columns` in the near model: `pulls` maps a
+    column index (negative from the far end) to how far its bottom and top points move in, as
+    (bottom, top)."""
+    if FAR:
+        return rows
+    count = len(rows[0])
+    for c, (low, high) in pulls.items():
+        for r, dy in ((0, low), (len(rows) - 1, -high)):
+            (x, y, z), out = rows[r][c % count]
+            rows[r][c % count] = ((x, y + dy, z), out)
+    return rows
 
 
 parts = [shell]
 
-# Window band on both sides, with the glass panes laid on it (the black between them reads as
+# Window band on both sides, with rounded glass panes on it (the black between them reads as
 # pillars). The right side leaves room for the front door (ahead of the front axle) and the middle
 # door (between the axles).
 FRONT_DOOR = (3.72, 4.82)
 MID_DOOR = (-0.55, 0.65)
-LEFT_PANES = [(4.0, 4.98), (2.55, 3.85), (1.2, 2.42), (-0.15, 1.07), (-1.5, -0.28), (-2.85, -1.63),
-              (-4.2, -2.98), (-5.04, -4.33)]
-RIGHT_PANES = [(2.55, 3.6), (0.78, 2.42), (-1.5, -0.68), (-2.85, -1.63), (-4.2, -2.98), (-5.04, -4.33)]
+LEFT_PANES = [(4.0, 4.93), (2.55, 3.85), (1.2, 2.42), (-0.15, 1.07), (-1.5, -0.28), (-2.85, -1.63),
+              (-4.2, -2.98), (-4.96, -4.33)]
+RIGHT_PANES = [(2.55, 3.6), (0.78, 2.42), (-1.5, -0.68), (-2.85, -1.63), (-4.2, -2.98), (-4.96, -4.33)]
 G0, G1 = WINDOW_BAND[0] + 0.07, WINDOW_BAND[1] - 0.06
-parts.append(side_panel('band-left', REAR + 0.1, FRONT - 0.12, *WINDOW_BAND, 'trim-black'))
-parts += [side_panel(f'pane-left-{i}', z0, z1, G0, G1, 'glass', depth=2) for i, (z0, z1) in enumerate(LEFT_PANES)]
-for i, (z0, z1) in enumerate([(REAR + 0.1, MID_DOOR[0] - 0.08), (MID_DOOR[1] + 0.08, FRONT_DOOR[0] - 0.08),
-                              (FRONT_DOOR[1] + 0.08, FRONT - 0.12)]):
-    parts.append(side_panel(f'band-right-{i}', z0, z1, *WINDOW_BAND, 'trim-black', side=-1))
-parts += [side_panel(f'pane-right-{i}', z0, z1, G0, G1, 'glass', side=-1, depth=2)
-          for i, (z0, z1) in enumerate(RIGHT_PANES)]
-# Small fixed pane ahead of the front door, beside the driver's dashboard.
-parts.append(side_panel('pane-right-front', FRONT_DOOR[1] + 0.16, FRONT - 0.2, G0, G1, 'glass', side=-1, depth=2))
+for side, panes in ((1, LEFT_PANES), (-1, RIGHT_PANES)):
+    for i, (z0, z1) in enumerate(panes):
+        parts.append(side_panel(f'pane-{side}-{i}', z0, z1, G0, G1, 'glass-light', side=side, depth=2, r=0.05))
+        # A thin rail across each pane where its top-hinged hopper opens.
+        parts += detail([side_panel(f'rail-{side}-{i}', z0 + 0.02, z1 - 0.02, 2.2, 2.225, 'trim-black', side=side,
+                                    depth=3)])
 
 
 def door(name, z0, z1):
     """Two-leaf glazed passenger door on the right side: black frame, a tall pane and a low pane
-    per leaf."""
+    per leaf, a seam between the leaves, a step and a rubber seal round the opening."""
     mid = (z0 + z1) / 2
-    out = [side_panel(f'{name}-frame', z0, z1, FLOOR + 0.05, WINDOW_BAND[1], 'trim-black', side=-1)]
+    out = [side_panel(f'{name}-frame', z0, z1, FLOOR + 0.05, WINDOW_BAND[1], 'trim-black', side=-1, r=0.04)]
     for k, (a, b) in enumerate([(z0 + 0.06, mid - 0.025), (mid + 0.025, z1 - 0.06)]):
-        out.append(side_panel(f'{name}-high-{k}', a, b, 1.05, WINDOW_BAND[1] - 0.08, 'glass', side=-1, depth=2))
-        out.append(side_panel(f'{name}-low-{k}', a, b, FLOOR + 0.14, 0.95, 'glass', side=-1, depth=2))
+        out.append(side_panel(f'{name}-high-{k}', a, b, 1.05, WINDOW_BAND[1] - 0.08, 'glass-light', side=-1, depth=2,
+                              r=0.04))
+        out.append(side_panel(f'{name}-low-{k}', a, b, FLOOR + 0.14, 0.95, 'glass-light', side=-1, depth=2, r=0.03))
+    out += detail([
+        side_panel(f'{name}-seam', mid - 0.01, mid + 0.01, FLOOR + 0.08, WINDOW_BAND[1] - 0.03, 'dark-grey',
+                   side=-1, depth=3),
+        # Rubber seal standing round the door opening, so the door reads set into the side.
+        side_panel(f'{name}-seal-top', z0 - 0.02, z1 + 0.02, WINDOW_BAND[1], WINDOW_BAND[1] + 0.025, 'rubber',
+                   side=-1, depth=3),
+        side_panel(f'{name}-seal-front', z1, z1 + 0.025, FLOOR + 0.05, WINDOW_BAND[1], 'rubber', side=-1, depth=3),
+        side_panel(f'{name}-seal-back', z0 - 0.025, z0, FLOOR + 0.05, WINDOW_BAND[1], 'rubber', side=-1, depth=3),
+        side_panel(f'{name}-step', z0 + 0.02, z1 - 0.02, FLOOR + 0.05, FLOOR + 0.1, 'mid-grey', side=-1, depth=2),
+    ])
     return out
 
 
 parts += door('door-front', *FRONT_DOOR)
 parts += door('door-middle', *MID_DOOR)
 
-# Front: black surround with the windscreen and the destination sign, wipers, headlamps and
-# indicators beside a grille, bumper and plate.
+# Front: the windscreen wraps round the corners inside a black surround, under the destination
+# sign; headlamp clusters with the indicators round the corners, a lower grille, bumper and plate.
+FRONT_FLAT = HALF_W - FRONT_PLAN_R
+SCREEN_PHIS = segs([18, 36, 54, 70], [35, 70])
+# The outer columns are pulled in at the top and bottom, so the corners of the glass read round.
+SCREEN_ROUND = {0: (0.04, 0.07), 1: (0.008, 0.015), -2: (0.008, 0.015), -1: (0.04, 0.07)}
+parts.append(decal('screen-surround', shell, round_columns(end_columns(
+    FRONT, FRONT_PLAN_R, 1, [0.0, FRONT_FLAT], SCREEN_PHIS, (1.32, 2.6)), SCREEN_ROUND), 'trim-black', offset=0.006,
+    skirt=None))
+parts.append(decal('windscreen', shell, round_columns(end_columns(
+    FRONT, FRONT_PLAN_R, 1, [0.0, FRONT_FLAT], SCREEN_PHIS[:-1], (1.38, 2.54)), SCREEN_ROUND), 'glass-light',
+    offset=0.012))
+# The windscreen is split down the middle, the near model only.
+parts += detail([face_panel('screen-split', -0.015, 0.015, 1.36, 2.56, 'trim-black', depth=3)])
 parts += [
-    face_panel('screen-surround', -1.13, 1.13, SCREEN_BASE + 0.04, SCREEN_TOP - 0.03, 'trim-black'),
-    face_panel('windscreen', -1.07, 1.07, SCREEN_BASE + 0.1, 2.56, 'glass', depth=2),
-    face_panel('sign', -0.72, 0.72, 2.65, 2.85, 'accent-yellow', depth=2),
-    face_panel('grille', -0.56, 0.56, 0.66, 0.96, 'dark-grey'),
+    face_panel('sign-surround', -0.82, 0.82, 2.63, 2.81, 'trim-black', r=0.03),
+    face_panel('sign', -0.74, 0.74, 2.66, 2.78, 'accent-yellow', depth=2, r=0.02),
+    face_panel('grille', -0.56, 0.56, 0.62, 0.98, 'trim-black', r=0.04),
 ]
-for s in (1, -1):
-    parts += [
-        box(f'wiper-{s}', (0.6, 0.025, 0.02), (s * 0.45 - 0.1, SCREEN_BASE + 0.16, front_z(SCREEN_BASE + 0.16) + 0.02),
-            'trim-black'),
-    ]
-parts += [
-    pair(lens('headlamp', (0.84, 0.80, FRONT + 0.012), (0.34, 0.16), 'headlamp', depth=0.03)),
-    pair(lens('indicator-front', (1.1, 0.80, FRONT + 0.012), (0.1, 0.14), 'indicator', depth=0.03)),
-    box('bumper-front', (2.42, 0.22, 0.08), (0, FLOOR + 0.11, FRONT + 0.03), 'dark-grey', bevel=0.02),
-    plate('plate-front', (0, FLOOR + 0.11, FRONT + 0.076), cell='plate-yellow'),
-]
+parts += [face_panel(f'grille-slat-{k}', -0.5, 0.5, 0.68 + 0.08 * k, 0.715 + 0.08 * k, 'dark-grey', depth=2)
+          for k in range(segs(4, 2))]
 
-# Rear: rear window, lamp clusters at the corners (indicator, brake, reversing lamp), engine
-# grille with slats, bumper and plate.
-parts += [
-    face_panel('rear-surround', -0.95, 0.95, 1.85, 2.62, 'trim-black', rear=True),
-    face_panel('rear-window', -0.88, 0.88, 1.92, 2.55, 'glass', rear=True, depth=2),
-    face_panel('engine-grille', -0.66, 0.66, 0.62, 1.08, 'dark-grey', rear=True),
-]
-parts += [box(f'slat-{k}', (1.24, 0.03, 0.02), (0, 0.70 + 0.12 * k, REAR - 0.016), 'trim-black') for k in range(4)]
-parts += [
-    pair(lens('tail-lamp', (1.0, 1.25, REAR - 0.012), (0.22, 0.34), 'tail-lamp', facing='rear', depth=0.03)),
-    pair(lens('indicator-rear', (1.0, 1.55, REAR - 0.012), (0.22, 0.16), 'indicator', facing='rear', depth=0.03)),
-    pair(lens('reverse-lamp', (1.0, 1.0, REAR - 0.012), (0.22, 0.1), 'lamp-clear', facing='rear', depth=0.03)),
-    box('bumper-rear', (2.42, 0.22, 0.08), (0, FLOOR + 0.11, REAR - 0.03), 'dark-grey', bevel=0.02),
-    plate('plate-rear', (0, 0.86, REAR - 0.014), facing='rear', cell='plate-yellow'),
-]
 
-# Side repeaters behind the front wheels, mirrors on arms ahead of the windscreen pillars.
-parts.append(pair(lens('repeater', (HALF_W + 0.01, 0.95, 2.1), (0.12, 0.05), 'indicator', facing='left', depth=0.02)))
-parts.append(pair(cylinder('mirror-arm', (HALF_W - 0.03, 2.62, 4.95), (1.235, 2.34, 5.06), 0.018, 'trim-black',
-                           segments=4, caps=False)))
-parts.append(door_mirror('mirror', (1.235, 2.16, 5.06), size=(0.06, 0.36, 0.1), stalk=False))
+def head_cell(r, c):
+    """Headlamp cluster: lamps on the face, a projector at the inner end, the indicator round the
+    corner (where the game draws its glow, near x 1.12 at 0.78 m)."""
+    if c >= len(HEAD_XS):
+        return 'indicator'
+    return 'glass-light' if c < len(HEAD_XS) - 2 and r == 1 else 'headlamp'
 
-# Roof air-conditioning unit.
-ac = box('roof-ac', (1.7, 0.25, 3.2), (0, ROOF + 0.125 - 0.005, -0.6), 'light-grey', bevel=0.06, segments=2)
-paint_by(ac, lambda c, n: 'mid-grey' if n[1] < 0.5 and abs(n[2]) > 0.5 else None)
-parts.append(ac)
+
+# Two columns at each end are pulled in, so the cluster's corners read round.
+HEAD_XS = segs([0.64, 0.665, 0.8, FRONT_FLAT], [0.64, 0.8, FRONT_FLAT])
+head_rows = round_columns(end_columns(FRONT, FRONT_PLAN_R, 1, HEAD_XS, segs([24, 40, 52], [24, 48]),
+                                      segs((0.71, 0.77, 0.84, 0.9), (0.71, 0.9)), both=False),
+                          {0: (0.025, 0.025), 1: (0.007, 0.007), -2: (0.006, 0.006), -1: (0.022, 0.022)})
+parts.append(pair(decal('headlamp', shell, head_rows, head_cell, offset=0.014)))
+
+
+def bumper_profile(y0, y1, out):
+    """Bumper section from `y0` to `y1`, standing `out` proud of the face: in the near model its
+    outer edges are rounded in three faces each, so it shades round."""
+    h = y1 - y0
+    if FAR:
+        return [(-0.01, y0), (out - 0.015, y0), (out, y0 + 0.5 * h), (out - 0.015, y1), (-0.01, y1)]
+    rc = 0.03
+    pts = [(-0.01, y0)]
+    for cy, a0 in ((y0 + rc, 270), (y1 - rc, 0)):
+        for k in range(4):
+            t = math.radians(a0 + 30 * k)
+            pts.append((out - rc + rc * math.cos(t), cy + rc * math.sin(t)))
+    return pts + [(-0.01, y1)]
+
+
+# The bumpers sink into the body as they round the end corners, so little stands proud where the
+# corner turns into the silhouette seen from three-quarter: the share of the stand-off left at
+# each corner point, from straight ahead to the side, where they end flush.
+BUMPER_FADE = segs([1.0, 0.8, 0.5, 0.25, 0.1, 0.04], [1.0, 0.45, 0.04])
+
+
+def bumper(name, face, plan_r, sign, profile):
+    """Wrap-around bumper: `profile` swept round one end from side to side at the body surface.
+    Round the corners its stand-off shrinks until it sinks flush at the sides, so it has no stub
+    at the corners. Capped at the sunk ends."""
+    left = []
+    for k, g in enumerate(BUMPER_FADE):
+        p, o = corner_point(face, plan_r, sign, 90 * k / (len(BUMPER_FADE) - 1), 0)
+        left.append(((p[0], p[2]), (o[0], o[2]), g))
+    path = [((-x, z), (-nx, nz), g) for (x, z), (nx, nz), g in reversed(left[1:])] + left
+    yc = sum(y for _, y in profile) / len(profile)
+    bm = new_bmesh()
+    loops = []
+    for (x, z), (nx, nz), g in path:
+        f = 0.55 + 0.45 * g          # the section also loses height as it sinks
+        loops.append([bm.verts.new(V(x + (-0.01 + g * (o + 0.01)) * nx, yc + f * (y - yc),
+                                     z + (-0.01 + g * (o + 0.01)) * nz)) for o, y in profile])
+    n = len(profile)
+    for a, b in zip(loops, loops[1:]):
+        for i in range(n):
+            j = (i + 1) % n
+            bm.faces.new((a[i], a[j], b[j], b[i]))
+    bm.faces.new(loops[0])
+    bm.faces.new(list(reversed(loops[-1])))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    fill_cell(bm, bm.faces, 'dark-grey')
+    return new_object(name, bm)
+
+
+parts.append(bumper('bumper-front', FRONT, FRONT_PLAN_R, 1, bumper_profile(FLOOR, FLOOR + 0.24, 0.07)))
+parts.append(plate('plate-front', (0, FLOOR + 0.12, FRONT + 0.076), cell='plate-yellow'))
+
+# Rear: rear window, lamp columns round the corners (reversing lamp, brake lamp, indicator from
+# the bottom), engine grille with slats, bumper and plate.
+REAR_FLAT = HALF_W - REAR_PLAN_R
+parts += [
+    face_panel('rear-surround', -0.8, 0.8, 1.85, 2.62, 'trim-black', rear=True, r=0.05),
+    face_panel('rear-window', -0.73, 0.73, 1.92, 2.55, 'glass', rear=True, depth=2, r=0.04),
+    face_panel('engine-grille', -0.66, 0.66, 0.62, 1.08, 'trim-black', rear=True, r=0.04),
+]
+parts += [face_panel(f'engine-slat-{k}', -0.6, 0.6, 0.68 + 0.1 * k, 0.72 + 0.1 * k, 'dark-grey', rear=True, depth=2)
+          for k in range(segs(4, 2))]
+TAIL_CELLS = ['lamp-clear', 'tail-lamp', 'tail-lamp', 'indicator']
+TAIL_YS = segs((0.92, 1.08, 1.25, 1.42, 1.62), (0.92, 1.08, 1.42, 1.62))
+tail_rows = round_columns(end_columns(REAR, REAR_PLAN_R, -1, segs([0.86, 0.89, REAR_FLAT], [0.86, REAR_FLAT]),
+                                     segs([20, 32, 44], [35]), TAIL_YS, both=False),
+                          {0: (0.03, 0.03), 1: (0.008, 0.008), -2: (0.008, 0.008), -1: (0.03, 0.03)})
+
+
+def tail_cell(r, c):
+    return TAIL_CELLS[r] if NEAR else ['lamp-clear', 'tail-lamp', 'indicator'][r]
+
+
+parts.append(pair(decal('tail-lamp', shell, tail_rows, tail_cell, offset=0.012)))
+parts.append(bumper('bumper-rear', REAR, REAR_PLAN_R, -1, bumper_profile(FLOOR, FLOOR + 0.24, 0.07)))
+parts.append(plate('plate-rear', (0, 0.86, REAR - 0.014), facing='rear', cell='plate-yellow'))
+
+# Sides: repeaters behind the front wheels, a rubbing strip along the lower side between the
+# arches and the doors.
+parts.append(pair(side_panel('repeater', 2.04, 2.16, 0.93, 0.98, 'indicator', depth=2, r=0.015)))
+
+
+def rub_strips(side):
+    spans = [(REAR + 0.3, REAR_AXLE - ARCH - 0.1), (REAR_AXLE + ARCH + 0.1, FRONT_AXLE - ARCH - 0.1),
+             (FRONT_AXLE + ARCH + 0.1, FRONT - 0.3)]
+    if side < 0:
+        cut = []
+        for a, b in spans:
+            for d0, d1 in (MID_DOOR, FRONT_DOOR):
+                if a < d0 < b:
+                    cut.append((a, d0 - 0.05))
+                    a = d1 + 0.05
+            cut.append((a, b))
+        spans = [(a, b) for a, b in cut if b - a > 0.2]
+    return [side_panel(f'rub-{side}-{k}', a, b, 0.72, 0.78, 'dark-grey', side=side, depth=2) for k, (a, b) in
+            enumerate(spans)]
+
+
+parts += detail([*rub_strips(1), *rub_strips(-1)])
+
+# Mirrors: a tall head on a curved arm from above the windscreen corner. The heads set the width.
+MIRROR = (1.235, 2.16, 5.06)
+ARM = [(1.1, 2.78, 4.98), (1.215, 2.74, 5.07), (MIRROR[0], MIRROR[1] + 0.17, MIRROR[2])]
+
+
+def mirror_head():
+    """Rounded head 8 cm across, 36 cm tall and 10 cm deep, its glass towards the rear. In the
+    near model its corners turn in three faces and its front domes over in three sections, so
+    it shades round instead of reading as a slab."""
+    x, y, z = MIRROR
+    w, h, d = 0.08, 0.36, 0.1
+    r = 0.03
+    ring = []
+    for cx, cy, a0 in ((w / 2 - r, h / 2 - r, 0), (-w / 2 + r, h / 2 - r, 90), (-w / 2 + r, -h / 2 + r, 180),
+                       (w / 2 - r, -h / 2 + r, 270)):
+        for k in range(segs(4, 2)):
+            t = math.radians(a0 + 90 * k / (segs(4, 2) - 1))
+            ring.append((x + cx + r * math.cos(t), y + cy + r * math.sin(t)))
+
+    def shrink(f):
+        return [(x + (px - x) * f, y + (py - y) * (1 - (1 - f) * 0.3)) for px, py in ring]
+
+    if NEAR:
+        sections = [(z - d / 2, shrink(0.92)), (z - d / 2 + 0.015, ring), (z + d / 2 - 0.045, ring),
+                    (z + d / 2 - 0.015, shrink(0.84)), (z + d / 2, shrink(0.5))]
+    else:
+        sections = [(z - d / 2, shrink(0.92)), (z + d / 2 - 0.03, ring), (z + d / 2, shrink(0.7))]
+    return loft('mirror-head', sections, lambda i, j: 'trim-black',
+                cap_cell=lambda end: 'glass-light' if end == 'back' else 'trim-black')
+
+
+def mirror_arm():
+    return join('mirror-arm', [cylinder(f'arm-{k}', a, b, 0.018, 'trim-black', segments=segs(8, 6))
+                               for k, (a, b) in enumerate(zip(ARM, ARM[1:]))])
+
+
+parts.append(pair(join('mirror', [mirror_head(), mirror_arm()])))
+
+
+def ac_unit():
+    """Roof air-conditioning unit: a rounded box whose ends fall away like the body's."""
+    hw, h, z0, z1, r = 0.85, 0.25, -2.2, 1.0, 0.08
+    base = ROOF - 0.005
+
+    def ring(f):
+        w = hw - r * (1 - f)
+        top = base + h - r * (1 - f)
+        rr = min(r, top - base - 0.02)
+        half = [(0.0, top), (w - rr, top)]
+        for a in segs([67.5, 45, 22.5], [45]):
+            t = math.radians(a)
+            half.append((w - rr + rr * math.cos(t), top - rr + rr * math.sin(t)))
+        half += [(w, top - rr), (w, base), (0.0, base)]
+        return mirror_ring(half)
+
+    angles = segs([90, 67.5, 45, 22.5, 0], [90, 0])
+    rows = [(z0 + r * (1 - math.sin(math.radians(a))), math.cos(math.radians(a))) for a in angles]
+    rows += [(z1 - r * (1 - math.sin(math.radians(a))), math.cos(math.radians(a))) for a in reversed(angles)]
+    sections = [(z, ring(f)) for z, f in rows]
+    unit = loft('roof-ac', sections, 'light-grey', cap_cell='light-grey')
+    paint_by(unit, lambda c, n: 'mid-grey' if n[1] < 0.3 else None)
+    return unit
+
+
+parts.append(ac_unit())
+
+
+def ac_grille(k, zc):
+    """Grille panel on the unit's top, with rounded corners."""
+    pts = [(x, ROOF + 0.248, z) for x, z in rounded_rect(-0.5, 0.5, zc - 0.35, zc + 0.35, 0.04)]
+    return facing(panel(f'ac-grille-{k}', pts, 'mid-grey'), 1, 1)
+
+
+# Grilles on the unit's top, the near model only.
+parts += detail([ac_grille(k, zc) for k, zc in enumerate((-1.45, -0.6, 0.25))])
+
+
+# Faces round the arch of the liner, as many as the near shell has there, and of the lip, 15
+# degrees a face in the near model.
+WELL_SEGS = segs(16, 6)
+LIP_SEGS = segs(12, 6)
 
 
 def well(zc):
     """Dark liner behind the tyre that closes the arch, so it reads deep and not see-through."""
     x = TRACK - WHEEL_W / 2 - 0.02
-    pts = [(x, FLOOR, zc + ARCH)] + [(x, y, z) for z, y in arch(zc, ARCH, R, segments=6)] + [(x, FLOOR, zc - ARCH)]
+    curve = [(x, y, z) for z, y in arch(zc, ARCH, R, segments=WELL_SEGS)]
+    pts = [(x, FLOOR, zc + ARCH), *curve, (x, FLOOR, zc - ARCH)]
     return facing(panel(f'well-{zc}', pts, 'trim-black'), 0, 1)
 
 
 parts += [pair(well(zc)) for zc in (FRONT_AXLE, REAR_AXLE)]
+
+
+# Section of the arch lip as (out from the arch radius, out from the side), round, closed.
+LIP_PROFILE = [(-0.012, -0.012), (-0.006, 0.01), (0.012, 0.022), (0.04, 0.02), (0.062, 0.006), (0.066, -0.012)]
+
+
+def arch_lip(zc):
+    """Black rubber lip round a wheel arch: a rounded section swept round the arch on the left
+    side, with short legs down to the foot of the side, so it reads as a rolled edge."""
+    x0 = HALF_W
+    path = [(math.pi * k / LIP_SEGS, (math.cos(math.pi * k / LIP_SEGS), math.sin(math.pi * k / LIP_SEGS)))
+            for k in range(LIP_SEGS + 1)]
+    bm = new_bmesh()
+    n = len(LIP_PROFILE)
+
+    def loop(z, y, dz, dy):
+        return [bm.verts.new(V(x0 + o, y + r * dy, z + r * dz)) for r, o in LIP_PROFILE]
+
+    legs = 0.1                                       # leg length below the axle height
+    loops = [loop(zc + ARCH, R - legs, 1.0, 0.0)]
+    loops += [loop(zc + ARCH * dz, R + ARCH * dy, dz, dy) for _, (dz, dy) in path]
+    loops.append(loop(zc - ARCH, R - legs, -1.0, 0.0))
+    for a, b in zip(loops, loops[1:]):
+        for i in range(n):
+            j = (i + 1) % n
+            bm.faces.new((a[i], a[j], b[j], b[i]))
+    bm.faces.new(loops[0])
+    bm.faces.new(list(reversed(loops[-1])))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    fill_cell(bm, bm.faces, 'trim-black')
+    return new_object(f'arch-lip-{zc}', bm)
+
+
+parts += detail([pair(arch_lip(zc)) for zc in (FRONT_AXLE, REAR_AXLE)])
 
 body = finish(join('body', parts))
 wheels = {

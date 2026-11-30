@@ -5,12 +5,14 @@ The GLB carries one placeholder material and no image, texture or glTF extension
 has a translation only. Two runs of the same script write the same bytes.
 """
 
+import json
+import struct
 from pathlib import Path
 
 import bpy
 from mathutils import Matrix
 
-from .core import MANIFEST, REPO, apply_cells_to_uv, args, model_spec
+from .core import FAR, REPO, apply_cells_to_uv, args, model_spec
 
 
 def _triangles(obj):
@@ -32,11 +34,33 @@ def _bake_transform(obj, keep_location):
     obj.matrix_world = Matrix.Translation(loc) if keep_location else Matrix.Identity(4)
 
 
+def mesh_stats(path):
+    """Triangles, vertices and vertices per triangle of each mesh node of a written GLB, read
+    from its accessors: the vertex count the game uploads, after the exporter split vertices at
+    sharp edges and cell borders."""
+    data = Path(path).read_bytes()
+    length = struct.unpack_from('<I', data, 12)[0]
+    gltf = json.loads(data[20:20 + length])
+    stats = {}
+    for node in gltf['nodes']:
+        if 'mesh' not in node:
+            continue
+        tris = verts = 0
+        for prim in gltf['meshes'][node['mesh']]['primitives']:
+            count = gltf['accessors'][prim['attributes']['POSITION']]['count']
+            verts += count
+            tris += (gltf['accessors'][prim['indices']]['count'] if 'indices' in prim else count) // 3
+        stats[node['name']] = (tris, verts, round(verts / tris, 2) if tris else 0)
+    return stats
+
+
 def export_model(key, body, wheels=None, anchors=None):
     """Validates and exports a model. `body` is the one body mesh object, `wheels` the wheel node
     objects by name and `anchors` the empties by name, as the family in manifest.json lists them.
-    Writes `public/<glb>`, or into the folder after a `--out` script argument; `--preview DIR`
-    also renders the view sheet there. Returns the triangle counts."""
+    Writes `public/<glb>` (`<key>.glb`, or `<key>.far.glb` with `--far`), or into the folder after
+    a `--out` script argument; `--preview DIR` also renders the view sheet and a close
+    three-quarter view there. Prints triangles, vertices and vertices per triangle of each mesh.
+    Returns the triangle counts."""
     spec = model_spec(key)
     family = spec['familySpec']
     wheels = wheels or {}
@@ -71,12 +95,13 @@ def export_model(key, body, wheels=None, anchors=None):
         obj.scale = (1, 1, 1)
 
     counts = {'body': _triangles(body)}
-    if counts['body'] > spec['triCap']:
-        raise ValueError(f"{key}: body has {counts['body']} triangles, cap {spec['triCap']}")
+    level = 'far' if FAR else 'near'
+    if counts['body'] > spec['cap']:
+        raise ValueError(f"{key} ({level}): body has {counts['body']} triangles, cap {spec['cap']}")
     for name, obj in wheels.items():
         counts[name] = _triangles(obj)
-        if counts[name] > MANIFEST['wheelTriCap']:
-            raise ValueError(f"{key}: {name} has {counts[name]} triangles, cap {MANIFEST['wheelTriCap']}")
+        if counts[name] > spec['wheelCap']:
+            raise ValueError(f"{key} ({level}): {name} has {counts[name]} triangles, cap {spec['wheelCap']}")
 
     out = REPO / 'public' / spec['glb']
     argv = args()
@@ -106,9 +131,12 @@ def export_model(key, body, wheels=None, anchors=None):
         use_visible=False,
     )
     shown = out.relative_to(REPO) if out.is_relative_to(REPO) else out
-    print(f'{key}: wrote {shown} {counts}')
+    print(f'{key}: wrote {shown}')
+    for name, (tris, verts, per) in mesh_stats(out).items():
+        print(f'  {name}: {tris} triangles, {verts} vertices, {per} vertices per triangle')
     if '--preview' in argv:
         from .preview import render_sheet
 
-        render_sheet(key, Path(argv[argv.index('--preview') + 1]).resolve() / f'{key}.png')
+        folder = Path(argv[argv.index('--preview') + 1]).resolve()
+        render_sheet(key, folder / f'{out.stem}.png', close=folder / f'{out.stem}.close.png')
     return counts
