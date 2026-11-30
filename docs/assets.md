@@ -3,22 +3,24 @@
 Every file under `public/models/` and `public/signs/` has a record in
 [`data/credits/credits.json`](../data/credits/credits.json) (`Credit[]`, `src/contracts/catalog.js`).
 `src/render/assets-coverage.test.js` fails when a shipped file lacks a record, a record names a
-missing file, a CC BY record lacks its credit line, or the model payload reaches 5 MB.
+missing file, or the model payload reaches 5 MB. The release gate (`scripts/release-check.js`)
+also fails on any credit whose licence is not on its allowlist, `ALLOWED_LICENCES`: `CC0 1.0` and
+`Apache-2.0`, both free for commercial use with no conditions on the game. A new licence needs a
+deliberate edit there.
 
 ## Models
 
 | Files | Source | Licence | Used as |
 | --- | --- | --- | --- |
-| `models/tripo/scooter.glb`, `underbone.glb`, `sportbike.glb` | Generated with [Tripo AI](https://www.tripo3d.ai) | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (Tripo free plan) | Traffic motorbikes (one per variant) and the player's scooter |
-| `models/tripo/bus.glb` | same | CC BY 4.0 | Traffic `bus` |
-| `models/tripo/sedan.glb`, `taxi.glb`, `suv.glb`, `van.glb`, `truck.glb` | same | CC BY 4.0 | Replace the Car Kit bodies of the same name: player car (`car-sedan`), traffic and scripted cars |
-| `models/car-kit/sedan.glb` | [Kenney Car Kit 3.1](https://kenney.nl/assets/car-kit) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | Fallback of the Tripo sedan (player car `car-sedan`, traffic `car`) |
-| `models/car-kit/taxi.glb`, `hatchback-sports.glb` | same | CC0 1.0 | Scripted cars (`npc-sedan`, `npc-hatchback`); traffic `taxi` and `car`; `taxi.glb` is the Tripo taxi's fallback |
-| `models/car-kit/suv.glb` | same | CC0 1.0 | Fallback of the Tripo SUV (traffic `car`) |
-| `models/car-kit/van.glb`, `truck.glb`, `delivery.glb`, `truck-flat.glb` | same | CC0 1.0 | Traffic `truck`; `van.glb` and `truck.glb` are fallbacks of the Tripo bodies |
-| `models/car-kit/debris-bumper.glb`, `debris-door.glb`, `debris-tire.glb` | same | CC0 1.0 | Debris beside a wreck |
-| `models/car-kit/Textures/colormap.png` | same | CC0 1.0 | Shared texture the Car Kit GLBs reference by relative path |
-| `models/mini-characters/character-male-b.glb`, `character-female-b.glb` | [Kenney Mini Characters 2.0](https://kenney.nl/assets/mini-characters) | CC0 1.0 | Motorbike riders (`drive` clip baked), the player's rider, fallen riders (`die` clip) |
+| `models/vehicles/scooter.glb`, `underbone.glb`, `sportbike.glb` | Own work, built by [`tools/blender/`](../tools/blender/README.md) | Apache-2.0 | Traffic motorbikes (one per variant) and the player's scooter |
+| `models/vehicles/sedan.glb` | same | Apache-2.0 | Player car (`car-sedan`), traffic `car` |
+| `models/vehicles/taxi.glb`, `hatchback-sports.glb` | same | Apache-2.0 | Traffic `taxi` and `car`; scripted cars (`npc-sedan`, `npc-hatchback`) |
+| `models/vehicles/suv.glb` | same | Apache-2.0 | Traffic `car` |
+| `models/vehicles/van.glb`, `truck.glb`, `delivery.glb`, `truck-flat.glb` | same | Apache-2.0 | Traffic `truck` |
+| `models/vehicles/bus.glb` | same | Apache-2.0 | Traffic `bus` |
+| `models/vehicles/debris-bumper.glb`, `debris-door.glb`, `debris-tire.glb` | same | Apache-2.0 | Debris beside a wreck |
+| `models/vehicles/palette.png` | same | Apache-2.0 | The one palette every vehicle model, wheel and debris piece samples |
+| `models/mini-characters/character-male-b.glb`, `character-female-b.glb` | [Kenney Mini Characters 2.0](https://kenney.nl/assets/mini-characters) | [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) | Motorbike riders (`drive` clip baked), the player's rider, fallen riders (`die` clip) |
 | `models/mini-characters/character-female-e.glb` | same | CC0 1.0 | Pillion passengers (`sit` clip baked); a pedestrian |
 | `models/mini-characters/character-male-a.glb`, `character-female-c.glb`, `character-male-e.glb` | same | CC0 1.0 | Scripted pedestrians (`walk` and `idle` clips) |
 | `models/mini-characters/Textures/colormap.png` | same | CC0 1.0 | The characters' texture, also sampled by the procedural motorbikes and bus |
@@ -26,60 +28,76 @@ missing file, a CC BY record lacks its credit line, or the model payload reaches
 | `models/city-kit/commercial/detail-awning.glb`, `detail-awning-wide.glb`, `detail-parasol-a.glb`, `detail-parasol-b.glb`, `Textures/colormap.png` | [Kenney City Kit Commercial 2.1](https://kenney.nl/assets/city-kit-commercial) | CC0 1.0 | Shop-front props |
 | `models/city-kit/suburban/tree-large.glb`, `tree-small.glb`, `planter.glb`, `Textures/colormap.png` | [Kenney City Kit Suburban 2.0](https://kenney.nl/assets/city-kit-suburban) | CC0 1.0 | Trees and planters |
 
-The licences were read on each Kenney page and in each kit's `License.txt`. Each kit ships its own
-`colormap.png` under the same relative name, so each City Kit has its own folder. The Car Kit GLBs
-face +Z with left at +X, and each wheel is a separate node (`wheel-front-left`,
-`wheel-front-right`, `wheel-back-left`, `wheel-back-right`).
+The Kenney licences were read on each Kenney page and in each kit's `License.txt`. Each kit ships
+its own `colormap.png` under the same relative name, so each City Kit has its own folder.
 
-### Tripo models
+### Vehicle models
 
-Each Tripo file (`src/render/vehicles/tripo.js`) is one textured mesh with its wheels baked in, so
-those wheels neither spin nor steer, and it keeps its own colours: no paint variants or taxi
-liveries. The motorbike files were simplified (~1,200 triangles each) with meshopt geometry
-compression; the car and bus files were remeshed watertight, smoothed, decimated (~1,850 triangles
-each) and texture-rebaked in Blender to remove decimation holes and UV seam tears while staying
-inside the 250,000-triangle actor budget of `src/render/actors-instanced.test.js` and the 5 MB model
-payload (`createGltfLoader` in `src/render/assets.js` decodes meshopt where present). Each model's
-`yaw` turns its front to +Z, measured on textured orthographic views of the file. The procedural or
-Car Kit model of the same key is drawn until the file loads, and for good when it fails.
+Every vehicle body, its wheels and the debris are built from scratch by one Blender script per
+model in [`tools/blender/models/`](../tools/blender/models), from shared builders in
+`tools/blender/lib/`; no other model, scan or generated mesh is used as a base. The GLBs and the
+palette are committed, so Blender is not part of `npm run build` or CI. The contract (frame,
+nodes, wheel kinds, palette cells, triangle caps) is in
+[`tools/blender/README.md`](../tools/blender/README.md), its data in
+`tools/blender/manifest.json`, and `src/render/vehicles/model-structure.test.js` checks every GLB
+against it.
+
+- Front +Z, left +X, up +Y, metres, ground at y = 0. Cars, trucks and the bus match their
+  traffic footprint; motorbikes are 1.9 m long (`MOTORBIKE_LENGTH_M`).
+- Wheels are separate nodes (`wheel-front-left` and so on for cars, trucks and the bus,
+  `wheel-front` and `wheel-back` for motorbikes), so they spin, and the player's steer. Bodies
+  with the same wheel kind share one instanced wheel set.
+- Motorbikes carry `seat` and `pillion` empties, where `src/render/rider-bake.js` bakes the rider
+  and the passenger.
+- No image, texture or glTF extension in the files: every face has flat UVs into one cell of
+  `public/models/vehicles/palette.png` (8 × 4 cells), and the game puts one material with that
+  palette on every vehicle mesh.
+
+The scripts are GPL-2.0-or-later, because they call Blender's Python API
+([`tools/blender/LICENSE`](../tools/blender/LICENSE)); what they generate is own work under the
+game's Apache-2.0 licence.
+
+#### Rebuilding a model
+
+Edit `tools/blender/models/<key>.py` (or `lib/`), then run from the repository root
+`tools/blender/build.sh <key>` (no key rebuilds the palette and every model) and
+`npx vitest run src/render/vehicles/model-structure.test.js`. `tools/blender/README.md` gives the
+headless command, trial output with a render sheet, and the Blender version the files were built
+with. A new model key goes into `tools/blender/manifest.json` first.
 
 ### Procedural models
 
-No CC0 motor scooter or city bus exists in the Kenney style, so these are our own code
-(Apache-2.0 with the game), built in `src/render/vehicles/`, and stand in for the Tripo models:
-
-- `motorbike.js`: a scooter (xe tay ga) and an underbone (xe số), extruded side-profile outlines
-  (body, seat, leg shield, mudguards) plus rods, 500–550 triangles each without the two separate
-  wheels, with a baked rider. The underbone also stands in for the sport bike.
-- `bus.js`: a 10.5 m city bus in a green and white livery.
-
-Their UVs point at cells of the Mini Characters colour map, so a motorbike and its baked rider
-share one material and one draw call.
+`src/render/vehicles/` also builds a scooter and an underbone (`motorbike.js`, extruded
+side-profile outlines plus rods, with a baked rider; the underbone also stands in for the sport
+bike) and a 10.5 m city bus in a green and white livery (`bus.js`). They are drawn until the
+vehicle model of the same key loads, and for good when it fails. Their UVs point at cells of the
+Mini Characters colour map, so a procedural motorbike and its baked rider share one material.
 
 ### Riders, pedestrians and paint
 
 - `src/render/rider-bake.js` poses a Mini Character on the CPU and bakes it into static geometry,
   with adult proportions (smaller head, longer legs, torso and arms) and a helmet. Scripted
   pedestrians stay skinned and animated, at most 8 at once.
-- Variant colours touch only the paint: Car Kit bodies list their paint cells of the colour map
-  (`KENNEY_BODIES` in `src/render/vehicles/index.js`), and the shader patch in
+- Variant colours touch only the paint: the top row of the vehicle palette holds the paint cells
+  (`PAINT_CELLS` in `src/render/vehicles/index.js`), and the shader patch in
   `src/render/vehicles/look-material.js` repaints only those texels, so glass, tyres and lamps
-  keep their colour.
+  keep their colour. Traffic cars and trucks take paint variants, taxis their fleet liveries,
+  motorbikes a body and a helmet colour; the bus keeps its fixed livery.
 
-Any vehicle whose GLB is missing or fails to load is drawn as a generated box car of its footprint
-size, and the console shows the error; a rider or passenger that fails to load is left out.
+Any car or truck whose GLB is missing or fails to load is drawn as a generated box car of its
+footprint size, and the console shows the error; a rider or passenger that fails to load is left
+out.
 
 ### Adding a model
 
-1. Check the licence on the source page itself; prefer CC0. Note what you checked.
-2. Export GLB facing +Z with left at +X and separate wheel nodes, or set `wheelNodes: []` to get
-   generated wheels.
-3. Copy it under `public/models/` and add its `Credit` record. A CC BY work needs the exact
-   `creditLine`.
-4. Point a config at it: a vehicle in `src/render/vehicles/<vehicleId>.js` (registered in
-   `src/render/vehicles/index.js`), or a Car Kit body in `KENNEY_BODIES` with its paint cells and
-   a model key that uses it in `resolveLook`. The renderer scales the model per axis to the
-   footprint (width on X, length on Z), stands it on the ground and turns it to +X forward.
+1. A vehicle: add its key to `tools/blender/manifest.json` and write its script, as in
+   "Rebuilding a model". Any other model: check the licence on the source page itself; it must be
+   on the release gate's allowlist (prefer CC0). Note what you checked.
+2. Copy it under `public/models/` (Blender writes vehicles to `public/models/vehicles/`) and add
+   its `Credit` record.
+3. Point a config at it: a player vehicle in `src/render/vehicles/<vehicleId>.js` (registered in
+   `src/render/vehicles/index.js`), or a body in `CAR_BODIES` or `SWAP_BODIES` there, with a model
+   key that uses it in `resolveLook`.
 
 ## Signs
 

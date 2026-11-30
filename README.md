@@ -18,7 +18,8 @@ tận is an endless street grid built from prebuilt junction tiles as you drive,
 two maps: đường vắng (no traffic) and có xe cộ (with NPC traffic).
 
 Plain JavaScript with JSDoc, Svelte 5, Vite, Tailwind CSS 4, Three.js and Rapier. A static site,
-with no backend, on Cloudflare Pages and GitHub Pages.
+with no backend, on Cloudflare Pages and GitHub Pages. The game is free; the Ủng hộ page
+(`#/ung-ho`) takes donations by bank-transfer QR.
 
 ## Quick start
 
@@ -37,7 +38,8 @@ npm test           # Vitest (Node); TRAFFIC_LONG=1 runs the full traffic seed sw
 | `npm run build:rules` / `build:traffic` / `build:maps` | Compiles `data/` YAML into JSON (`src/generated/`, `public/maps/`) |
 | `npm run test:e2e` | Builds, then runs the Playwright tests (smoke, controls, full car and scooter runs of tutorial 01, traffic on `osm-pasteur`, the toast stack on the dev UI preview; about 6 min) against a fresh `vite preview` on port 5179 and, for the traffic diagnostics and the UI preview, `vite` dev on 5180 (both must be free; `E2E_PORT`, `E2E_DEV_PORT` and `E2E_SERVERS` in `playwright.config.js` move or split them) |
 | `npm run fetch:osm` | Refreshes the raw OpenStreetMap extracts (manual) |
-| `npm run release:check` | Release gate: verified legal data, checked sign figures, site settings, credits, traffic models, OSM licence |
+| `npm run release:check` | Release gate: verified legal data, checked sign figures, site settings, credits and their licences, traffic models, OSM licence |
+| `tools/blender/build.sh [key ...]` | Rebuilds the vehicle models with Blender (manual; the GLBs are committed), see [tools/blender/README.md](tools/blender/README.md) |
 
 More: [docs/architecture.md](docs/architecture.md). Known limits:
 [docs/known-issues.md](docs/known-issues.md). Contributor rules: [CLAUDE.md](CLAUDE.md).
@@ -48,5 +50,7 @@ More: [docs/architecture.md](docs/architecture.md). Known limits:
 - OpenStreetMap-derived map data (`data/maps/osm-*`, built into `public/maps/`): © OpenStreetMap
   contributors, [ODbL 1.0](data/maps/LICENSE-ODbL.md).
 - 3D models and sign drawings: listed with their licences in
-  [data/credits/credits.json](data/credits/credits.json) (Kenney models are CC0 1.0; the Tripo AI
-  vehicle models are CC BY 4.0; the sign drawings are this project's own, Apache-2.0).
+  [data/credits/credits.json](data/credits/credits.json). The vehicle models and the sign
+  drawings are this project's own, Apache-2.0; the characters and street props are Kenney, CC0
+  1.0. The Blender scripts that build the vehicles, in [tools/blender/](tools/blender/README.md),
+  are GPL-2.0-or-later. See [docs/assets.md](docs/assets.md).
