@@ -5,9 +5,8 @@ import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { SIGN_ART, signArtPath } from './sign-art.js';
 import trafficParams from '../generated/traffic-params.json' with { type: 'json' };
-import { ACTOR_MODELS, DEBRIS, KENNEY_BODIES, PASSENGER, RIDERS, VEHICLE_MODELS, WALKERS, resolveLook } from './vehicles/index.js';
+import { ACTOR_MODELS, CAR_BODIES, DEBRIS, PASSENGER, RIDERS, SWAP_BODIES, VEHICLE_MODELS, VEHICLE_PALETTE, WALKERS, resolveLook } from './vehicles/index.js';
 import { MOTORBIKE_TYPES } from './vehicles/motorbike.js';
-import { TRIPO_MODELS } from './vehicles/tripo.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const PUBLIC = join(ROOT, 'public');
@@ -81,7 +80,16 @@ describe('credits', () => {
     for (const cfg of [...Object.values(VEHICLE_MODELS), ...Object.values(ACTOR_MODELS)]) {
       if (cfg.glb) expect(credits.some((c) => c.file === cfg.glb)).toBe(true);
     }
-    for (const spec of Object.values(TRIPO_MODELS)) expect(credits.some((c) => c.file === spec.glb)).toBe(true);
+    for (const spec of Object.values(SWAP_BODIES)) expect(credits.some((c) => c.file === spec.glb)).toBe(true);
+  });
+
+  it('credits every vehicle model and the palette as own work under Apache-2.0', () => {
+    const files = [...filesUnder(join(PUBLIC, 'models/vehicles'))];
+    expect(files).toContain(VEHICLE_PALETTE);
+    for (const file of files) {
+      const credit = credits.find((c) => c.file === file);
+      expect(credit, file).toMatchObject({ author: 'laisaochodung', licence: 'Apache-2.0', ownWork: true });
+    }
   });
 
   it('keeps the model payload under 5 MB', () => {
@@ -119,12 +127,13 @@ describe('traffic models', () => {
       expect(spec, `model ${model} is in the traffic parameters`).toBeDefined();
       for (let variant = 0; variant < 6; variant += 1) {
         const look = resolveLook({ id: `npc-${variant}`, kind: spec.kind, model, variant });
-        if (look.family === 'kenney') {
-          const body = KENNEY_BODIES[look.body];
+        if (look.family === 'car') {
+          const body = CAR_BODIES[look.body];
           expect(body, `${model} body ${look.body}`).toBeDefined();
           expect(credits.some((c) => c.file === body.glb)).toBe(true);
         } else if (look.family === 'bike') {
           expect(MOTORBIKE_TYPES).toContain(look.body);
+          expect(credits.some((c) => c.file === SWAP_BODIES[look.body].glb)).toBe(true);
         } else {
           expect(look.family).toBe('bus');
         }
@@ -132,8 +141,16 @@ describe('traffic models', () => {
     }
   });
 
-  it('ships and credits every Car Kit body, character and debris piece the views load', () => {
-    const files = [...Object.values(KENNEY_BODIES).map((b) => b.glb), ...RIDERS, PASSENGER, ...WALKERS, ...DEBRIS];
+  it('ships and credits every vehicle model, character and debris piece the views load', () => {
+    const files = [
+      ...Object.values(CAR_BODIES).map((b) => b.glb),
+      ...Object.values(SWAP_BODIES).map((b) => b.glb),
+      ...RIDERS,
+      PASSENGER,
+      ...WALKERS,
+      ...DEBRIS.map((d) => d.glb),
+      VEHICLE_PALETTE,
+    ];
     for (const file of files) expect(credits.some((c) => c.file === file), file).toBe(true);
   });
 });

@@ -2,9 +2,9 @@
  * Procedural 10.5 m city bus in the green and white livery of Ho Chi Minh City's buses (a design
  * choice, not a fleet's exact livery): green lower body with wheel arches, dark window band with
  * green pillars, white roof band, roof air-conditioning unit, two doors on the right side.
- * The Car Kit has no bus and no CC0 bus matches its style.
+ * It stands in until the vehicle model "bus" loads.
  *
- * Kenney frame (front +Z, left +X, up +Y), real metres, ground at y = 0. Colours come from the
+ * Vehicle frame (front +Z, left +X, up +Y), real metres, ground at y = 0. Colours come from the
  * shared palette (`procedural.js`); the bus takes no variant paint.
  */
 

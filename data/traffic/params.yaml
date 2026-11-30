@@ -175,7 +175,7 @@ models:
     lengthM: 4.5
     widthM: 1.8
     massKg: 1350
-    variants: 2
+    variants: 3
     paramBasis: { lengthM: design, widthM: design, massKg: design, variants: design }
   bus:
     class: bus

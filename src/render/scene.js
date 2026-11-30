@@ -234,8 +234,8 @@ export function applyNight(targets, night) {
 /**
  * Chase camera per vehicle class (design). The camera sits high and pitched down, so the vehicle
  * fills the lower half of the screen and the road from a few metres ahead of its front shows above
- * it: the drawn sedan is 1.89 m tall (the Car Kit model fitted to the footprint), a rider's head
- * about 1.7 m. At 4.5 m and 3.6 m it looks over riders, cars and bus roofs behind, and passes under
+ * it: the drawn sedan is 1.46 m tall (the sedan model fitted to the footprint), a scooter rider's
+ * helmet about 1.4 m. At 4.5 m and 3.6 m it looks over riders, cars and bus roofs behind, and passes under
  * cantilever signal heads (5.3 m and up) and the tutorial streets' lowest cable sag (about 4.7 m);
  * street trees stand 2.6 m from the kerb lane's centre with their crowns clear of it.
  * @type {Readonly<{car: ChaseRig, motorbike: ChaseRig}>}

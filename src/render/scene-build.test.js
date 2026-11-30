@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Box3, BoxGeometry, Group, Matrix4, Mesh, MeshStandardMaterial, Object3D, Scene, Vector3 } from 'three';
 import map from '../../tests/fixtures/map-minimal.json' with { type: 'json' };
@@ -10,7 +11,8 @@ import { SIGN_BOTTOM_M, buildSigns, plateOutline } from './signs.js';
 import { LENS_M, LOWEST_LAMP_Y_M, buildTrafficLights, countdown, digitCells, headCentreY, lampLit } from './traffic-lights.js';
 import { buildRouteMarkers, markedCheckpoint } from './route-markers.js';
 import { buildActors } from './actors.js';
-import { createVehicleView, fitToFootprint, lampState } from './vehicle-view.js';
+import { createVehicleView, fitToFootprint, lampLenses, lampState } from './vehicle-view.js';
+import { createGltfLoader } from './assets.js';
 import { createShake, shakeAmplitude, skidSegments } from './effects.js';
 import { FAR_M, LOW_FAR_M, applyNight, createEnvironment, environmentLook, chaseTarget, nightTargets } from './scene.js';
 import { SIGN_ART } from './sign-art.js';
@@ -252,7 +254,7 @@ describe('vehicles and actors', () => {
 
   it('fits a model to the footprint per axis and stands it on the ground', () => {
     const scene = new Group();
-    // Kenney sedan body proportions: 1.5 wide, 1.3 high, 2.55 long, off-centre.
+    // A small car body: 1.5 wide, 1.3 high, 2.55 long, off-centre.
     const m = new Mesh(new BoxGeometry(1.5, 1.3, 2.55));
     m.position.set(0.2, 0.4, -0.1);
     scene.add(m);
@@ -268,7 +270,7 @@ describe('vehicles and actors', () => {
     expect(vehicleModel('mystery', 'motorbike').kind).toBe('motorbike');
     expect(actorModel('mystery', 'car').glb).toBeNull();
     expect(actorModel('npc-sedan', 'pedestrian').kind).toBe('pedestrian');
-    expect(actorModel('npc-sedan', 'car').glb).toBe('models/car-kit/taxi.glb');
+    expect(actorModel('npc-sedan', 'car').glb).toBe('models/vehicles/taxi.glb');
   });
 
   it('poses every fixture actor from frames', () => {
@@ -277,7 +279,7 @@ describe('vehicles and actors', () => {
     const actors = buildActors(fixture);
     actors.update(all[0], all[1], 1, true);
     // Vehicles are instanced per model; slot 0 of the taxi mesh holds the fixture's car.
-    const mesh = /** @type {import('three').InstancedMesh | undefined} */ (actors.group.getObjectByName('kenney:taxi'));
+    const mesh = /** @type {import('three').InstancedMesh | undefined} */ (actors.group.getObjectByName('car:taxi'));
     expect(mesh).toBeDefined();
     const p = new Vector3().setFromMatrixPosition(new Matrix4().fromArray(/** @type {import('three').InstancedMesh} */ (mesh).instanceMatrix.array, 0));
     // Instance matrices are 32-bit floats.
@@ -291,6 +293,40 @@ describe('vehicles and actors', () => {
 });
 
 describe('lamps and effects', () => {
+  it.each([
+    ['sedan', 4.5, 1.8],
+    ['scooter', 1.9, 0.72],
+  ])('puts the lit lenses of the %s on its modelled lamps, inside the body', async (key, L, W) => {
+    const buf = readFileSync(new URL(`../../public/models/vehicles/${key}.glb`, import.meta.url));
+    const gltf = await createGltfLoader().parseAsync(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), '');
+    const frame = new Group();
+    const holder = fitToFootprint(gltf.scene, L, W);
+    frame.add(holder);
+    /** @type {Mesh[]} */
+    const body = [];
+    gltf.scene.traverse((o) => {
+      if (!(o instanceof Mesh) || o.name.startsWith('wheel')) return;
+      o.geometry = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry;
+      body.push(o);
+    });
+    frame.updateMatrixWorld(true);
+    const box = new Box3().setFromObject(holder).expandByScalar(0.02);
+    const found = lampLenses(body, frame);
+    for (const role of /** @type {const} */ (['head', 'brake', 'left', 'right'])) {
+      const geometry = found[role];
+      expect(geometry, role).not.toBeNull();
+      const lens = new Box3().setFromBufferAttribute(/** @type {import('three').BufferAttribute} */ (geometry?.getAttribute('position')));
+      expect(box.containsBox(lens), `${role} lens inside the body box`).toBe(true);
+      if (role === 'head') expect(lens.min.z).toBeGreaterThan(0);
+      if (role === 'brake') expect(lens.max.z).toBeLessThan(0);
+      if (role === 'left') expect(lens.min.x).toBeGreaterThan(0);
+      if (role === 'right') expect(lens.max.x).toBeLessThan(0);
+    }
+    expect(found.headZ).toBeLessThanOrEqual(box.max.z);
+    expect(found.headY).toBeGreaterThan(0);
+    expect(found.headY).toBeLessThan(box.max.y * 0.8);
+  });
+
   it('lights brakes from the brake inputs and blinks hazards on both sides', () => {
     const ego = { ...all[0].ego, indicators: /** @type {const} */ ('hazard'), input: { ...all[0].ego.input, brakeFront: 0.5 } };
     const on = lampState(ego, 0, 1);

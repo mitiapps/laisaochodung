@@ -6,22 +6,22 @@
  * every render: an id that leaves the frame simply is not written, and the next id takes its slot.
  * Each pose's look (model, colours, rider, passenger) comes from `resolveLook`. Parts:
  *
- * - Kenney Car Kit bodies (CC0) and their wheels, shared between bodies with the same wheel mesh;
+ * - car bodies (`CAR_BODIES`) and their wheels, shared between bodies with the same wheel mesh;
  *   a generated box car stands in until a GLB loads, or for good when it fails;
- * - procedural motorbikes, each type merged with a baked Mini Characters rider (one mesh per type
- *   and rider), a pillion passenger, and their wheels;
- * - the procedural bus;
- * - Tripo AI bodies (`vehicles/tripo.js`) that replace a procedural motorbike type, the bus or a
- *   Kenney car body once their GLB loads: one textured set per model with its own material and
- *   colours (no paint variants), its wheels baked in (they do not spin), and a motorbike's rider
- *   in a set of its own;
+ * - motorbikes and the bus: the procedural model (`vehicles/motorbike.js`, `vehicles/bus.js`)
+ *   with generated wheels stands in until the vehicle model of `SWAP_BODIES` loads, or for good
+ *   when it fails. A procedural motorbike is merged with a baked Mini Characters rider (one mesh
+ *   per type and rider); a vehicle model draws its rider and pillion passenger, baked on its
+ *   `seat` and `pillion` anchors, in sets of their own, and its wheels in a shared wheel set;
  * - brake and indicator lamps, emissive quads driven by `pose.lights` (indicators blink on the
  *   frame time);
  * - wrecks: a `crashed` car is darkened and tilted, a `fallen` motorbike lies on its side with
- *   its rider lying beside it, and Car Kit debris lies where the wreck happened.
+ *   its rider lying beside it, and debris lies where the wreck happened.
  *
- * A new id fades in by scaling up from its ground point over `FADE_S` (no transparent pass). Paint
- * colours touch only the paint texels (`vehicles/look-material.js`).
+ * Every vehicle model, wheel and debris piece samples the vehicle palette (`VEHICLE_PALETTE`);
+ * stand-ins and riders sample the Mini Characters colour map. A new id fades in by scaling up
+ * from its ground point over `FADE_S` (no transparent pass). Paint colours touch only the paint
+ * texels (`vehicles/look-material.js`).
  */
 
 import {
@@ -44,18 +44,19 @@ import { blinkOn, headingToYaw } from './math.js';
 import { bakeFallenRider, bakeRider } from './rider-bake.js';
 import { createPedestrianView, MODEL_YAW } from './vehicle-view.js';
 import { BUS_SIZE, buildBus } from './vehicles/bus.js';
-import { DEBRIS, KENNEY_BODIES, PASSENGER, RIDERS, WALKERS, actorModel, hashId, resolveLook } from './vehicles/index.js';
-import { boxCarParts, kenneyParts } from './vehicles/kenney.js';
+import { CAR_BODIES, DEBRIS, PASSENGER, RIDERS, SWAP_BODIES, VEHICLE_PALETTE, WALKERS, actorModel, hashId, resolveLook } from './vehicles/index.js';
+import { BIKE_WHEELS, CAR_WHEELS } from './vehicles/model-config.js';
+import { boxCarParts, modelParts } from './vehicles/model-parts.js';
 import { createLookMaterial, lookRgb } from './vehicles/look-material.js';
 import { MOTORBIKE_LENGTH_M, MOTORBIKE_TYPES, buildMotorbike } from './vehicles/motorbike.js';
 import { PALETTE_TEXTURE, merge, unitWheel } from './vehicles/procedural.js';
-import { TRIPO_MODELS, tripoParts } from './vehicles/tripo.js';
 
 /** @typedef {import('../contracts/map.js').GameMap} GameMap */
 /** @typedef {import('../contracts/telemetry.js').Frame} Frame */
 /** @typedef {import('../contracts/telemetry.js').ActorPose} ActorPose */
 /** @typedef {import('./interpolate.js').DrawPose} DrawPose */
-/** @typedef {import('./vehicles/kenney.js').WheelPivot} WheelPivot */
+/** @typedef {import('./vehicles/model-parts.js').WheelPivot} WheelPivot */
+/** @typedef {import('./vehicles/model-parts.js').ModelParts} ModelParts */
 /** @typedef {import('./vehicles/index.js').Look} Look */
 /** @typedef {import('three/addons/loaders/GLTFLoader.js').GLTF} GLTF */
 
@@ -71,10 +72,6 @@ const WRECK_SHADE = 0.45;
 const FALLEN_SHADE = 0.8;
 /** Debris pieces dropped by one wreck. */
 const DEBRIS_PER_WRECK = 3;
-/** Scale of Car Kit debris, matching the kit's cars fitted to real sizes. */
-const DEBRIS_SCALE = 1.7;
-/** Car Kit colour map, shared by every Kenney body, wheel and debris piece. */
-const CAR_KIT_TEXTURE = 'models/car-kit/Textures/colormap.png';
 /** Colour of lit brake lamps and indicators (sRGB). */
 const BRAKE_LIT = 0xff2a1a;
 const INDICATOR_LIT = 0xffa000;
@@ -203,9 +200,9 @@ class InstancedSet {
 }
 
 /**
- * Body of a Kenney model key: its fit box, wheel set and pivots, swapped from the box car when
- * the GLB loads.
- * @typedef {object} KenneyState
+ * Body of a car model key: its fit box, wheel set and pivots, swapped from the box car when the
+ * GLB loads.
+ * @typedef {object} CarState
  * @property {InstancedSet} body Body set.
  * @property {import('three').Box3} box Model bounds in native units.
  * @property {string} wheelSet Wheel set name.
@@ -263,21 +260,19 @@ export function createActorViews(map, assets) {
   };
 
   const palette = createLookMaterial();
-  const carKit = createLookMaterial();
-  assets
-    .loadTexture(PALETTE_TEXTURE)
-    .then((t) => {
-      palette.map = t;
-      palette.needsUpdate = true;
-    })
-    .catch(failed(`Texture ${PALETTE_TEXTURE}`));
-  assets
-    .loadTexture(CAR_KIT_TEXTURE)
-    .then((t) => {
-      carKit.map = t;
-      carKit.needsUpdate = true;
-    })
-    .catch(failed(`Texture ${CAR_KIT_TEXTURE}`));
+  const vehiclePalette = createLookMaterial({ roughness: 0.5 });
+  for (const [material, path] of /** @type {const} */ ([
+    [palette, PALETTE_TEXTURE],
+    [vehiclePalette, VEHICLE_PALETTE],
+  ])) {
+    assets
+      .loadTexture(path)
+      .then((t) => {
+        material.map = t;
+        material.needsUpdate = true;
+      })
+      .catch(failed(`Texture ${path}`));
+  }
   const brakeMaterial = new MeshBasicMaterial({ color: BRAKE_LIT, side: DoubleSide, toneMapped: false });
   const indicatorMaterial = new MeshBasicMaterial({ color: INDICATOR_LIT, side: DoubleSide, toneMapped: false });
   const lampQuad = new PlaneGeometry(1, 1);
@@ -304,40 +299,49 @@ export function createActorViews(map, assets) {
   };
   const unitWheels = () => set('wheel:unit', unitWheel, palette, 6);
 
-  /** @type {Map<string, KenneyState>} */
-  const kenney = new Map();
   /**
-   * State of a Kenney body, created (and its GLB requested) on first use.
-   * @param {string} key `KENNEY_BODIES` key.
-   * @returns {KenneyState} State.
+   * The shared wheel set of a loaded model's wheel geometry: models with the same wheel mesh
+   * draw into one set. Disposes the geometry when an equal one already has a set.
+   * @param {BufferGeometry} wheel Wheel geometry.
+   * @returns {string} Wheel set name.
    */
-  const kenneyState = (key) => {
-    const known = kenney.get(key);
+  const wheelSetOf = (wheel) => {
+    const name = `wheel:${wheelFingerprint(wheel)}`;
+    set(name, () => wheel, vehiclePalette, 4);
+    if (sets.get(name)?.mesh.geometry !== wheel) wheel.dispose();
+    return name;
+  };
+
+  /** @type {Map<string, CarState>} */
+  const cars = new Map();
+  /**
+   * State of a car body, created (and its GLB requested) on first use.
+   * @param {string} key `CAR_BODIES` key.
+   * @returns {CarState} State.
+   */
+  const carState = (key) => {
+    const known = cars.get(key);
     if (known) return known;
-    const spec = KENNEY_BODIES[key];
+    const spec = CAR_BODIES[key];
     const box = boxCarParts();
-    const state = /** @type {KenneyState} */ ({
-      body: set(`kenney:${key}`, () => box.body, palette, 1),
+    const state = /** @type {CarState} */ ({
+      body: set(`car:${key}`, () => box.body, palette, 1),
       box: box.box,
       wheelSet: 'wheel:unit',
       pivots: box.pivots,
       wheelRadius: box.wheelRadius,
       unitWheelScale: [box.wheelWidth, box.wheelRadius, box.wheelRadius],
     });
-    kenney.set(key, state);
+    cars.set(key, state);
     assets
       .loadModel(spec.glb)
       .then((gltf) => {
         if (disposed) return;
-        const parts = kenneyParts(gltf, spec.paint);
-        state.body.setGeometry(parts.body, carKit);
+        const parts = modelParts(gltf, spec.paint, CAR_WHEELS);
+        state.body.setGeometry(parts.body, vehiclePalette);
         state.box = parts.box;
         if (parts.wheel) {
-          const wheel = parts.wheel;
-          const name = `wheel:${wheelFingerprint(wheel)}`;
-          set(name, () => wheel, carKit, 4);
-          if (sets.get(name)?.mesh.geometry !== wheel) wheel.dispose();
-          state.wheelSet = name;
+          state.wheelSet = wheelSetOf(parts.wheel);
           state.pivots = parts.pivots;
           state.wheelRadius = Math.max(0.05, parts.pivots[0].y);
           state.unitWheelScale = null;
@@ -354,87 +358,102 @@ export function createActorViews(map, assets) {
   const bikes = new Map(MOTORBIKE_TYPES.map((type) => [type, buildMotorbike(type)]));
 
   /**
-   * A Tripo body: its geometry and material once the GLB loaded, null before and after a failure.
-   * @typedef {object} TripoState
-   * @property {import('three').BufferGeometry | null} body Fitted body geometry (owned).
-   * @property {import('three').Box3 | null} box Bounds of the fitted body.
-   * @property {import('three').MeshStandardMaterial} material Look material with the model's map.
-   * @property {(() => void)[]} waiting Sets to swap once the body is ready.
+   * A swap-in vehicle model: its parts once the GLB loaded, null before and after a failure.
+   * @typedef {object} SwapState
+   * @property {ModelParts | null} parts Loaded parts (owned).
+   * @property {string | null} wheelSet Wheel set of the loaded wheels.
+   * @property {Promise<ModelParts | null>} settled Resolves with the parts, or null on a failure.
+   * @property {(() => void)[]} waiting Sets to swap once the parts are ready.
    */
-  /** @type {Map<string, TripoState>} */
-  const tripo = new Map();
+  /** @type {Map<string, SwapState>} */
+  const swaps = new Map();
   /**
-   * The Tripo body of a key, requested on first use; null while it loads, after a failure, or
-   * when the key has no Tripo model.
-   * @param {string} key `TRIPO_MODELS` key.
-   * @returns {TripoState | null} Ready state.
+   * The swap-in model of a key, requested on first use.
+   * @param {string} key `SWAP_BODIES` key.
+   * @returns {SwapState} State.
    */
-  const tripoBody = (key) => {
-    const spec = TRIPO_MODELS[key];
-    if (!spec) return null;
-    let state = tripo.get(key);
-    if (!state) {
-      const created = /** @type {TripoState} */ ({ body: null, box: null, material: createLookMaterial({ roughness: 0.5 }), waiting: [] });
-      state = created;
-      tripo.set(key, created);
-      assets
-        .loadModel(spec.glb)
-        .then((gltf) => {
-          if (disposed) return;
-          const parts = tripoParts(gltf, spec);
-          created.material.map = parts.map;
-          created.material.needsUpdate = true;
-          created.box = parts.box;
-          created.body = parts.body;
-          for (const swap of created.waiting) swap();
-          created.waiting.length = 0;
-        })
-        .catch(failed(`Model ${spec.glb}`));
-    }
-    return state.body ? state : null;
+  const swapState = (key) => {
+    const known = swaps.get(key);
+    if (known) return known;
+    const spec = SWAP_BODIES[key];
+    const wheelNodes = key === 'bus' ? CAR_WHEELS : BIKE_WHEELS;
+    /** @type {SwapState} */
+    const state = { parts: null, wheelSet: null, settled: Promise.resolve(null), waiting: [] };
+    state.settled = assets
+      .loadModel(spec.glb)
+      .then((gltf) => {
+        if (disposed) return null;
+        const parts = modelParts(gltf, spec.paint, wheelNodes);
+        if (!parts.wheel) throw new Error(`${spec.glb} lacks its wheel nodes`);
+        state.parts = parts;
+        state.wheelSet = wheelSetOf(parts.wheel);
+        for (const swap of state.waiting) swap();
+        state.waiting.length = 0;
+        return parts;
+      })
+      .catch((err) => {
+        failed(`Model ${spec.glb}`)(err);
+        return null;
+      });
+    swaps.set(key, state);
+    return state;
   };
   /**
-   * A set drawn with a key's Tripo body once it loads, and with the procedural stand-in until
+   * Loaded parts of a swap-in model, or null while it loads or after a failure.
+   * @param {string} key `SWAP_BODIES` key.
+   * @returns {ModelParts | null} Parts.
+   */
+  const swapParts = (key) => swapState(key).parts;
+  /**
+   * A set drawn with a key's vehicle model once it loads, and with the procedural stand-in until
    * then (or for good when it fails). The set owns a copy of the body.
    * @param {string} name Set name.
-   * @param {string} key `TRIPO_MODELS` key.
+   * @param {string} key `SWAP_BODIES` key.
    * @param {() => BufferGeometry} standIn Stand-in geometry.
    * @returns {InstancedSet} Set.
    */
-  const tripoSet = (name, key, standIn) => {
+  const swapSet = (name, key, standIn) => {
     const existing = sets.get(name);
     if (existing) return existing;
     const s = set(name, standIn, palette, 1);
-    tripoBody(key);
-    const state = /** @type {TripoState} */ (tripo.get(key));
-    const swap = () => s.setGeometry(/** @type {BufferGeometry} */ (state.body).clone(), state.material);
-    if (state.body) swap();
+    const state = swapState(key);
+    const swap = () => s.setGeometry(/** @type {ModelParts} */ (state.parts).body.clone(), vehiclePalette);
+    if (state.parts) swap();
     else state.waiting.push(swap);
     return s;
   };
   /**
-   * Rider-only set of a Tripo motorbike type and rider (empty until the character loads).
+   * A rider baked onto a motorbike model's anchor once both the model and the character load,
+   * empty until then. When the model fails, the procedural point stays.
+   * @param {string} name Set name.
    * @param {import('./vehicles/motorbike.js').MotorbikeType} type Type.
-   * @param {number} rider Rider index.
+   * @param {string} character Character GLB.
+   * @param {'drive' | 'sit'} clip Pose clip.
+   * @param {'seat' | 'pillion'} anchor Anchor node.
    * @returns {InstancedSet} Set.
    */
-  const riderSet = (type, rider) => {
-    const name = `rider:${type}:${rider}`;
+  const bakedSet = (name, type, character, clip, anchor) => {
     const existing = sets.get(name);
     if (existing) return existing;
     const s = set(name, () => new BufferGeometry(), palette, 1);
     const bike = /** @type {import('./vehicles/motorbike.js').MotorbikeModel} */ (bikes.get(type));
-    assets
-      .loadModel(RIDERS[rider])
-      .then((gltf) => {
+    Promise.all([swapState(type).settled, assets.loadModel(character)])
+      .then(([parts, gltf]) => {
         if (disposed) return;
-        s.setGeometry(bakeRider(gltf, 'drive', TRIPO_MODELS[type]?.seat ?? bike.seat, bike.legPitch));
+        s.setGeometry(bakeRider(gltf, clip, parts?.anchors[anchor] ?? bike[anchor], bike.legPitch));
       })
-      .catch(failed(`Rider ${RIDERS[rider]}`));
+      .catch(failed(`Rider ${character}`));
     return s;
   };
   /**
-   * Set of a ridden motorbike type and rider.
+   * Rider-only set of a motorbike model and rider.
+   * @param {import('./vehicles/motorbike.js').MotorbikeType} type Type.
+   * @param {number} rider Rider index.
+   * @returns {InstancedSet} Set.
+   */
+  const riderSet = (type, rider) => bakedSet(`rider:${type}:${rider}`, type, RIDERS[rider], 'drive', 'seat');
+  /**
+   * Set of a ridden procedural motorbike type and rider.
    * @param {import('./vehicles/motorbike.js').MotorbikeType} type Type.
    * @param {number} rider Rider index.
    * @returns {InstancedSet} Set.
@@ -455,25 +474,11 @@ export function createActorViews(map, assets) {
     return s;
   };
   /**
-   * Passenger set of a motorbike type (empty until the character loads).
+   * Passenger set of a motorbike type.
    * @param {import('./vehicles/motorbike.js').MotorbikeType} type Type.
    * @returns {InstancedSet} Set.
    */
-  const pillionSet = (type) => {
-    const name = `pillion:${type}`;
-    const existing = sets.get(name);
-    if (existing) return existing;
-    const s = set(name, () => new BufferGeometry(), palette, 1);
-    const bike = /** @type {import('./vehicles/motorbike.js').MotorbikeModel} */ (bikes.get(type));
-    assets
-      .loadModel(PASSENGER)
-      .then((gltf) => {
-        if (disposed) return;
-        s.setGeometry(bakeRider(gltf, 'sit', TRIPO_MODELS[type]?.pillion ?? bike.pillion, bike.legPitch));
-      })
-      .catch(failed(`Passenger ${PASSENGER}`));
-    return s;
-  };
+  const pillionSet = (type) => bakedSet(`pillion:${type}`, type, PASSENGER, 'sit', 'pillion');
   /** @returns {InstancedSet} Lying rider set (empty until the character loads). */
   const lyingSet = () => {
     const existing = sets.get('rider:fallen');
@@ -489,26 +494,26 @@ export function createActorViews(map, assets) {
     return s;
   };
   const bus = buildBus();
-  const busSet = () => tripoSet('bus', 'bus', () => buildBus().body);
+  const busSet = () => swapSet('bus', 'bus', () => buildBus().body);
 
   /** @type {{set: () => InstancedSet, box: import('three').Box3 | null}[]} */
-  const debris = DEBRIS.map((path, i) => {
+  const debris = DEBRIS.map((spec, i) => {
     const entry = {
       box: /** @type {import('three').Box3 | null} */ (null),
       set: () => {
         const name = `debris:${i}`;
         const existing = sets.get(name);
         if (existing) return existing;
-        const s = set(name, () => new BufferGeometry(), carKit, 1);
+        const s = set(name, () => new BufferGeometry(), vehiclePalette, 1);
         assets
-          .loadModel(path)
+          .loadModel(spec.glb)
           .then((gltf) => {
             if (disposed) return;
-            const parts = kenneyParts(gltf, []);
+            const parts = modelParts(gltf, spec.paint, []);
             entry.box = parts.box;
             s.setGeometry(parts.body);
           })
-          .catch(failed(`Debris ${path}`));
+          .catch(failed(`Debris ${spec.glb}`));
         return s;
       },
     };
@@ -604,7 +609,7 @@ export function createActorViews(map, assets) {
   };
 
   /**
-   * Base matrix of a pose: ground position, heading, an optional roll and pitch, the Kenney
+   * Base matrix of a pose: ground position, heading, an optional roll and pitch, the vehicle
    * frame turn and the fade scale.
    * @param {DrawPose} draw Draw pose.
    * @param {number} roll Roll about the forward axis (positive lifts the left side).
@@ -624,7 +629,7 @@ export function createActorViews(map, assets) {
   /**
    * Writes a lamp quad.
    * @param {InstancedSet} target Lamp set.
-   * @param {Matrix4} frame Model frame in metres (Kenney axes).
+   * @param {Matrix4} frame Model frame in metres (vehicle frame axes).
    * @param {number} x Left.
    * @param {number} y Height.
    * @param {number} z Along.
@@ -664,30 +669,27 @@ export function createActorViews(map, assets) {
   const carLamps = (L, W, H) => carLampPositions(L, W, H, carLampsAt);
 
   /**
-   * Draws a car with a loaded Tripo body, fitted to the pose footprint like a Kenney body. Its
-   * wheels are baked in.
-   * @param {ActorPose} pose Pose.
-   * @param {AgentState} st State.
-   * @param {DrawPose} draw Draw pose.
-   * @param {number} fade Fade scale.
-   * @param {number} t Frame time.
-   * @param {TripoState} body Loaded Tripo body.
+   * Draws the wheels of a loaded vehicle model around its pivots.
+   * @param {ModelParts} parts Loaded parts.
+   * @param {string} wheelSet Wheel set name.
+   * @param {Matrix4} frame Model frame (native units).
+   * @param {number} spin Distance over native radius 1: each wheel turns by `spin / radius`.
+   * @param {[number, number, number]} paint Body paint (wheels have no paint texels).
+   * @param {number} shade Shade.
    */
-  const drawTripoCar = (pose, st, draw, fade, t, body) => {
-    const box = /** @type {import('three').Box3} */ (body.box);
-    const size = box.getSize(v);
-    const sx = pose.widthM / size.x;
-    const sz = pose.lengthM / size.z;
-    const sy = Math.sqrt(sx * sz);
-    const crashed = pose.state === 'crashed';
-    const metres = frameM.copy(baseMatrix(draw, crashed ? 0.07 * st.sign : 0, crashed ? -0.03 : 0, 0, fade));
-    bodyM.copy(metres).multiply(m.makeScale(sx, sy, sz));
-    tripoSet(`tripo-car:${st.look.body}`, st.look.body, () => new BufferGeometry()).push(bodyM, keep, crashed ? WRECK_SHADE : 1, keep);
-    if (!crashed) lamps(pose, metres, carLamps(pose.lengthM, pose.widthM, size.y * sy), 1, t);
+  const modelWheels = (parts, wheelSet, frame, spin, paint, shade) => {
+    const wheels = /** @type {InstancedSet} */ (sets.get(wheelSet));
+    for (const p of parts.pivots) {
+      const angle = spin / Math.max(0.05, p.y);
+      part.copy(frame).multiply(m.makeTranslation(p.x, p.y, p.z));
+      if (p.right) part.multiply(m.makeRotationY(Math.PI));
+      part.multiply(m.makeRotationX(p.right ? -angle : angle));
+      wheels.push(part, paint, shade, white);
+    }
   };
 
   /**
-   * Draws a Kenney car (or its box-car stand-in), or its Tripo body once that loads.
+   * Draws a car body (or its box-car stand-in) with its wheels and lamps.
    * @param {ActorPose} pose Pose.
    * @param {AgentState} st State.
    * @param {DrawPose} draw Draw pose.
@@ -695,12 +697,7 @@ export function createActorViews(map, assets) {
    * @param {number} t Frame time.
    */
   const drawCar = (pose, st, draw, fade, t) => {
-    const textured = tripoBody(st.look.body);
-    if (textured) {
-      drawTripoCar(pose, st, draw, fade, t, textured);
-      return;
-    }
-    const k = kenneyState(st.look.body);
+    const k = carState(st.look.body);
     const size = k.box.getSize(v);
     const sx = pose.widthM / size.x;
     const sz = pose.lengthM / size.z;
@@ -745,27 +742,30 @@ export function createActorViews(map, assets) {
     const paintB = st.paintB;
     const scaled = bodyM.copy(baseMatrix(draw, fallen ? (Math.PI / 2) * st.sign : 0, 0, fallen ? 0.2 * k : 0, fade)).multiply(m.makeScale(k, k, k));
     const shade = fallen ? FALLEN_SHADE : 1;
-    // A loaded Tripo body has its wheels baked in; the stand-in draws generated ones.
-    const textured = tripoBody(type) !== null;
+    const model = swapParts(type);
     if (fallen) {
-      tripoSet(`fallen:${type}`, type, () => buildMotorbike(type).body).push(scaled, paintA, shade, paintB);
+      swapSet(`fallen:${type}`, type, () => buildMotorbike(type).body).push(scaled, paintA, shade, paintB);
       // The rider lies a body length ahead, turned by the id.
       const lying = baseMatrix(draw, 0, 0, 0, fade).multiply(m.makeTranslation(-0.6 * st.sign, 0, 1.3)).multiply(m.makeRotationY(0.8 * st.sign));
       lyingSet().push(lying, paintA, 1, paintB);
-    } else if (textured) {
-      tripoSet(`tripo:${type}`, type, () => new BufferGeometry()).push(scaled, paintA, 1, paintB);
+    } else if (model) {
+      swapSet(`bike-body:${type}`, type, () => new BufferGeometry()).push(scaled, paintA, 1, paintB);
       riderSet(type, st.look.rider).push(scaled, paintA, 1, paintB);
     } else {
       riddenSet(type, st.look.rider).push(scaled, paintA, 1, paintB);
-      // Bake the rider for the Tripo body now, so it rides from the body's first frame.
-      if (TRIPO_MODELS[type]) riderSet(type, st.look.rider);
+      // Bake the rider for the vehicle model now, so it rides from the model's first frame.
+      riderSet(type, st.look.rider);
     }
     if (!fallen && st.look.passenger) pillionSet(type).push(scaled, paintA, 1, paintB);
-    const wheels = unitWheels();
-    if (!textured) for (const w of bike.wheels) {
-      const spin = fallen ? 0 : st.distance / (w.radius * k);
-      part.copy(scaled).multiply(m.makeTranslation(0, w.radius, w.z)).multiply(m.makeRotationX(spin)).multiply(m.makeScale(w.width, w.radius, w.radius));
-      wheels.push(part, paintA, shade, paintB);
+    const spin = fallen ? 0 : st.distance / k;
+    if (model) {
+      modelWheels(model, /** @type {string} */ (swapState(type).wheelSet), scaled, spin, paintA, shade);
+    } else {
+      const wheels = unitWheels();
+      for (const w of bike.wheels) {
+        part.copy(scaled).multiply(m.makeTranslation(0, w.radius, w.z)).multiply(m.makeRotationX(spin / w.radius)).multiply(m.makeScale(w.width, w.radius, w.radius));
+        wheels.push(part, paintA, shade, paintB);
+      }
     }
     if (!fallen) lamps(pose, scaled, bike.lamps, 0.5, t);
   };
@@ -785,24 +785,30 @@ export function createActorViews(map, assets) {
       .multiply(m.makeScale(pose.widthM / BUS_SIZE.widthM, 1, pose.lengthM / BUS_SIZE.lengthM));
     const shade = crashed ? WRECK_SHADE : 1;
     busSet().push(fit, keep, shade, keep);
-    const wheels = unitWheels();
-    if (tripoBody('bus') === null) for (const w of bus.wheels) {
-      const spin = crashed ? 0 : st.distance / w.radius;
-      for (const side of sides) {
-        const x = side * (BUS_SIZE.widthM / 2 - w.width / 2 - 0.04);
-        part.copy(fit).multiply(m.makeTranslation(x, w.radius, w.z)).multiply(m.makeRotationX(spin)).multiply(m.makeScale(w.width, w.radius, w.radius));
-        wheels.push(part, keep, shade, keep);
+    const spin = crashed ? 0 : st.distance;
+    const model = swapParts('bus');
+    if (model) {
+      modelWheels(model, /** @type {string} */ (swapState('bus').wheelSet), fit, spin, keep, shade);
+    } else {
+      const wheels = unitWheels();
+      for (const w of bus.wheels) {
+        for (const side of sides) {
+          const x = side * (BUS_SIZE.widthM / 2 - w.width / 2 - 0.04);
+          part.copy(fit).multiply(m.makeTranslation(x, w.radius, w.z)).multiply(m.makeRotationX(spin / w.radius)).multiply(m.makeScale(w.width, w.radius, w.radius));
+          wheels.push(part, keep, shade, keep);
+        }
       }
     }
     if (!crashed) lamps(pose, fit, bus.lamps, 1, t);
   };
 
   /**
-   * Draws the debris of a wreck around the point where it happened.
+   * Draws the debris of a wreck around the point where it happened, in the wreck's paint.
    * @param {string} id Wreck id.
    * @param {{x: number, z: number}} at Wreck point.
+   * @param {[number, number, number]} paint Body paint of the wreck (or the keep sentinel).
    */
-  const drawDebris = (id, at) => {
+  const drawDebris = (id, at, paint) => {
     const seed = hashId(`${id}:debris`);
     for (let j = 0; j < DEBRIS_PER_WRECK; j += 1) {
       const d = debris[j % debris.length];
@@ -812,8 +818,8 @@ export function createActorViews(map, assets) {
       const r = 0.8 + ((h >>> 16) / 0x10000) * 1.6;
       const minY = d.box ? d.box.min.y : 0;
       q.setFromAxisAngle(Y, angle * 1.7);
-      part.compose(v.set(at.x + Math.cos(angle) * r, -minY * DEBRIS_SCALE, at.z + Math.sin(angle) * r), q, s3.set(DEBRIS_SCALE, DEBRIS_SCALE, DEBRIS_SCALE));
-      target.push(part, keep, 1, keep);
+      part.compose(v.set(at.x + Math.cos(angle) * r, -minY, at.z + Math.sin(angle) * r), q, s3.set(1, 1, 1));
+      target.push(part, paint, 1, keep);
     }
   };
 
@@ -842,7 +848,7 @@ export function createActorViews(map, assets) {
         if (st.look.family === 'bike') drawBike(pose, st, draw, fade, t);
         else if (st.look.family === 'bus') drawBus(pose, st, draw, fade, t);
         else drawCar(pose, st, draw, fade, t);
-        if (st.wreck) drawDebris(pose.id, st.wreck);
+        if (st.wreck) drawDebris(pose.id, st.wreck, st.paintA);
       }
       for (const s of sets.values()) s.end();
       if (newTick) {
@@ -866,12 +872,9 @@ export function createActorViews(map, assets) {
       for (const b of bikes.values()) b.body.dispose();
       bus.body.dispose();
       for (const view of pedestrians.values()) view.dispose();
-      for (const t of tripo.values()) {
-        t.body?.dispose();
-        t.material.dispose();
-      }
+      for (const sw of swaps.values()) sw.parts?.body.dispose();
       palette.dispose();
-      carKit.dispose();
+      vehiclePalette.dispose();
       brakeMaterial.dispose();
       indicatorMaterial.dispose();
       lampQuad.dispose();
@@ -918,13 +921,21 @@ function setXyz(p, x, y, z) {
 }
 
 /**
- * Identity of a wheel mesh, so Car Kit bodies with the same wheel share one wheel set.
+ * Identity of a wheel mesh, so vehicle models with the same wheel share one wheel set.
  * @param {BufferGeometry} geometry Wheel geometry.
  * @returns {string} Fingerprint.
  */
 export function wheelFingerprint(geometry) {
   const pos = geometry.getAttribute('position');
   let sum = 0;
-  for (let i = 0; i < pos.count; i += 1) sum += pos.getX(i) * 1.3 + pos.getY(i) * 1.7 + pos.getZ(i) * 2.1;
-  return `${pos.count}:${sum.toFixed(3)}`;
+  // Squares as well, so wheels symmetric about their pivot (sums of zero) still differ by size.
+  let squares = 0;
+  for (let i = 0; i < pos.count; i += 1) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    sum += x * 1.3 + y * 1.7 + z * 2.1;
+    squares += x * x + 2 * y * y + 3 * z * z;
+  }
+  return `${pos.count}:${sum.toFixed(3)}:${squares.toFixed(3)}`;
 }

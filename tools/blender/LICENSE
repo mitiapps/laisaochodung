@@ -1,0 +1,13 @@
+Licence of tools/blender/
+
+The scripts in this folder (*.py, lib/*.py, models/*.py, build.sh) are licensed under the GNU
+General Public License, version 2 or (at your option) any later version
+(SPDX-License-Identifier: GPL-2.0-or-later). They call Blender's Python API, so they are kept
+under a GPL licence; the Python scripts bundled with Blender carry the same identifier. The full
+licence text is in COPYING in this folder (also at
+https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt).
+
+This licence covers the scripts only. The files they generate (public/models/vehicles/*.glb and
+public/models/vehicles/palette.png) are own work of the game's authors, released with the rest of
+the game under the Apache License 2.0 (see LICENSE at the repository root). manifest.json is data
+shared with the game's tests and is also released under the Apache License 2.0.

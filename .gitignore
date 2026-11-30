@@ -6,3 +6,6 @@ test-results/
 playwright-report/
 coverage/
 *.log
+
+# Python bytecode of the Blender scripts
+__pycache__/

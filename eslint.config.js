@@ -76,6 +76,8 @@ export default defineConfig([
     'test-results/',
     'playwright-report/',
     'coverage/',
+    '.tmp/',
+    '.worktrees/',
   ]),
   js.configs.recommended,
   ...svelte.configs.recommended,

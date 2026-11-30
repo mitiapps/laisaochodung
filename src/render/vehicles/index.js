@@ -10,36 +10,50 @@
 
 import carSedan from './car-sedan.js';
 import scooter from './scooter.js';
-import { KENNEY_WHEELS } from './model-config.js';
+import { CAR_WHEELS } from './model-config.js';
 import { MOTORBIKE_TYPES } from './motorbike.js';
 
 /** @typedef {import('./model-config.js').ModelConfig} ModelConfig */
-/** @typedef {import('./model-config.js').KenneyBody} KenneyBody */
+/** @typedef {import('./model-config.js').VehicleBody} VehicleBody */
 /** @typedef {import('../../contracts/telemetry.js').ActorPose} ActorPose */
+
+/** Folder of the vehicle models (own work, built by `tools/blender/`), relative to `public/`. */
+const VEHICLE_DIR = 'models/vehicles';
+/** The vehicle palette every vehicle model, wheel and debris piece samples. */
+export const VEHICLE_PALETTE = `${VEHICLE_DIR}/palette.png`;
+/** Paint cells of the vehicle palette: its whole top row (`tools/blender/manifest.json`). */
+export const PAINT_CELLS = Object.freeze([0, 1, 2, 3, 4, 5, 6, 7].map((col) => Object.freeze([col, 0])));
+
+/**
+ * Path of a vehicle model.
+ * @param {string} key Model key (`tools/blender/manifest.json`).
+ * @returns {string} GLB path relative to `public/`.
+ */
+const vehicleGlb = (key) => `${VEHICLE_DIR}/${key}.glb`;
 
 /** @type {Readonly<Record<string, ModelConfig>>} */
 export const VEHICLE_MODELS = Object.freeze({ 'car-sedan': carSedan, scooter });
 
 /**
- * Scripted actor model keys a map may use. All Kenney Car Kit models (CC0).
+ * Scripted actor model keys a map may use.
  * @type {Readonly<Record<string, ModelConfig>>}
  */
 export const ACTOR_MODELS = Object.freeze({
   'npc-sedan': {
     id: 'npc-sedan',
     kind: 'car',
-    glb: 'models/car-kit/taxi.glb',
-    wheelNodes: [...KENNEY_WHEELS],
-    wheelRadiusM: 0.32,
+    glb: vehicleGlb('taxi'),
+    wheelNodes: [...CAR_WHEELS],
+    wheelRadiusM: 0.31,
     heightM: 1.45,
     color: 0xe0b020,
   },
   'npc-hatchback': {
     id: 'npc-hatchback',
     kind: 'car',
-    glb: 'models/car-kit/hatchback-sports.glb',
-    wheelNodes: [...KENNEY_WHEELS],
-    wheelRadiusM: 0.32,
+    glb: vehicleGlb('hatchback-sports'),
+    wheelNodes: [...CAR_WHEELS],
+    wheelRadiusM: 0.31,
     heightM: 1.4,
     color: 0xb03030,
   },
@@ -55,22 +69,34 @@ export const ACTOR_MODELS = Object.freeze({
 });
 
 /**
- * Kenney Car Kit bodies drawn by the traffic and scripted cars.
- * @type {Readonly<Record<string, KenneyBody>>}
+ * Car bodies drawn by the traffic and scripted cars, with a generated box car as the stand-in.
+ * @type {Readonly<Record<string, VehicleBody>>}
  */
-export const KENNEY_BODIES = Object.freeze({
-  sedan: { glb: 'models/car-kit/sedan.glb', paint: [[6, 1]] },
-  taxi: { glb: 'models/car-kit/taxi.glb', paint: [[4, 1]] },
-  'hatchback-sports': { glb: 'models/car-kit/hatchback-sports.glb', paint: [[3, 1]] },
-  suv: { glb: 'models/car-kit/suv.glb', paint: [[3, 1]] },
-  van: { glb: 'models/car-kit/van.glb', paint: [[7, 1]] },
-  truck: { glb: 'models/car-kit/truck.glb', paint: [[3, 1]] },
-  delivery: { glb: 'models/car-kit/delivery.glb', paint: [[3, 1]] },
-  'truck-flat': { glb: 'models/car-kit/truck-flat.glb', paint: [[6, 2]] },
+export const CAR_BODIES = Object.freeze(
+  Object.fromEntries(
+    ['sedan', 'taxi', 'hatchback-sports', 'suv', 'van', 'truck', 'delivery', 'truck-flat'].map((key) => [
+      key,
+      Object.freeze({ glb: vehicleGlb(key), paint: PAINT_CELLS }),
+    ]),
+  ),
+);
+
+/**
+ * Bodies that replace a procedural model once their GLB loads: the motorbike types (with `seat`
+ * and `pillion` anchors) and the bus (fixed livery, no paint cells).
+ * @type {Readonly<Record<string, VehicleBody>>}
+ */
+export const SWAP_BODIES = Object.freeze({
+  ...Object.fromEntries(MOTORBIKE_TYPES.map((type) => [type, Object.freeze({ glb: vehicleGlb(type), paint: PAINT_CELLS })])),
+  bus: Object.freeze({ glb: vehicleGlb('bus'), paint: [] }),
 });
 
-/** Car Kit debris pieces (CC0) dropped where a vehicle crashed. */
-export const DEBRIS = Object.freeze(['models/car-kit/debris-bumper.glb', 'models/car-kit/debris-door.glb', 'models/car-kit/debris-tire.glb']);
+/** Debris pieces dropped where a vehicle crashed, with their paint cells. */
+export const DEBRIS = Object.freeze([
+  Object.freeze({ glb: vehicleGlb('debris-bumper'), paint: PAINT_CELLS }),
+  Object.freeze({ glb: vehicleGlb('debris-door'), paint: PAINT_CELLS }),
+  Object.freeze({ glb: vehicleGlb('debris-tire'), paint: [] }),
+]);
 
 /** Mini Characters (CC0) that ride motorbikes, in rider order. */
 export const RIDERS = Object.freeze(['models/mini-characters/character-male-b.glb', 'models/mini-characters/character-female-b.glb']);
@@ -102,16 +128,16 @@ export const PASSENGER_SHARE = 0.2;
 /**
  * How a pose is drawn.
  * @typedef {object} Look
- * @property {'kenney' | 'bike' | 'bus'} family Model family.
- * @property {string} body Kenney body key, motorbike type, or `bus`.
+ * @property {'car' | 'bike' | 'bus'} family Model family.
+ * @property {string} body `CAR_BODIES` key, motorbike type, or `bus`.
  * @property {number} rider Rider index into `RIDERS` (motorbikes only, else 0).
  * @property {boolean} passenger A passenger rides pillion (motorbikes only).
  * @property {number | null} paintA Body paint (sRGB hex), or null to keep the model's own paint.
  * @property {number | null} paintB Helmet paint, or null.
  */
 
-/** @type {Readonly<Record<string, readonly string[]>>} Kenney bodies of each car model key. */
-const CAR_BODIES = Object.freeze({
+/** @type {Readonly<Record<string, readonly string[]>>} `CAR_BODIES` keys of each car model key. */
+const BODIES_OF_MODEL = Object.freeze({
   car: ['sedan', 'hatchback-sports', 'suv'],
   taxi: ['taxi'],
   truck: ['truck', 'delivery', 'van', 'truck-flat'],
@@ -168,13 +194,13 @@ export function resolveLook(pose) {
   }
   if (pose.model === 'bus') return { family: 'bus', body: 'bus', rider: 0, passenger: false, paintA: null, paintB: null };
   const scripted = pose.model in ACTOR_MODELS;
-  const bodies = CAR_BODIES[pose.model] ?? CAR_BODIES.car;
+  const bodies = BODIES_OF_MODEL[pose.model] ?? BODIES_OF_MODEL.car;
   const body = pick(bodies, seed, 4);
   /** @type {number | null} */
   let paintA = null;
   if (pose.model === 'taxi') paintA = TAXI_LIVERIES[pose.variant % TAXI_LIVERIES.length];
   else if (!scripted) paintA = pick(pose.model === 'truck' ? TRUCK_PAINTS : CAR_PAINTS, seed, 1);
-  return { family: 'kenney', body, rider: 0, passenger: false, paintA, paintB: null };
+  return { family: 'car', body, rider: 0, passenger: false, paintA, paintB: null };
 }
 
 /**

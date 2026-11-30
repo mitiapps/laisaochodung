@@ -1,6 +1,6 @@
 /**
  * Building blocks for the procedural models (motorbikes, bus, wheels, helmet). Every part is a
- * non-indexed geometry in the Kenney frame (front +Z, left +X, up +Y) with `position`, `normal`,
+ * non-indexed geometry in the vehicle frame (front +Z, left +X, up +Y) with `position`, `normal`,
  * `uv` and a `paint` attribute:
  *
  * - `uv` points at one cell of the Kenney Mini Characters colour map (`PALETTE_TEXTURE`), so a
@@ -190,7 +190,7 @@ export function domePart(radius, at, cell, paint) {
 }
 
 /**
- * Unit wheel in the Kenney frame: radius 1 and width 1 across X, axle on X through the origin.
+ * Unit wheel in the vehicle frame: radius 1 and width 1 across X, axle on X through the origin.
  * Instance matrices scale it to the real radius (Y, Z) and tyre width (X). A light rim band and
  * spoke bar make the spin visible.
  * @returns {BufferGeometry} Wheel.

@@ -11,12 +11,12 @@ import { createGltfLoader } from './assets.js';
 import { blinkOn } from './math.js';
 import { bakeFallenRider, bakePose, bakeRider, CHARACTER_HEIGHT_M } from './rider-bake.js';
 import { BUS_SIZE, buildBus } from './vehicles/bus.js';
-import { KENNEY_BODIES, PASSENGER_SHARE, RIDERS, resolveLook } from './vehicles/index.js';
-import { kenneyParts } from './vehicles/kenney.js';
-import { KEEP_PAINT, patchFragment, patchVertex, shadeTexel } from './vehicles/look-material.js';
+import { CAR_BODIES, PASSENGER_SHARE, RIDERS, SWAP_BODIES, resolveLook } from './vehicles/index.js';
+import { KEEP_PAINT, lookRgb, patchFragment, patchVertex, shadeTexel } from './vehicles/look-material.js';
+import { BIKE_WHEELS, CAR_WHEELS } from './vehicles/model-config.js';
+import { modelParts } from './vehicles/model-parts.js';
 import { MOTORBIKE_TYPES, buildMotorbike } from './vehicles/motorbike.js';
-import { FIXED, PAINT_ACCENT, PAINT_BODY, triangles, unitWheel } from './vehicles/procedural.js';
-import { TRIPO_MODELS, tripoParts } from './vehicles/tripo.js';
+import { PAINT_ACCENT, PAINT_BODY, triangles, unitWheel } from './vehicles/procedural.js';
 
 /** @typedef {import('../contracts/map.js').GameMap} GameMap */
 /** @typedef {import('../contracts/telemetry.js').Frame} Frame */
@@ -183,7 +183,7 @@ function stressPoses() {
 
 beforeAll(async () => {
   // Load every model once, so each test sees loaded geometry.
-  await Promise.all([...Object.values(KENNEY_BODIES).map((b) => loadFile(b.glb)), ...RIDERS.map(loadFile)]);
+  await Promise.all([...[...Object.values(CAR_BODIES), ...Object.values(SWAP_BODIES)].map((b) => loadFile(b.glb)), ...RIDERS.map(loadFile)]);
   pending = [];
 });
 
@@ -201,20 +201,35 @@ describe('instanced traffic view', () => {
     const names = meshes.map((m) => m.name);
     expect(new Set(names).size).toBe(names.length);
     expect(meshes.length).toBeLessThanOrEqual(40);
-    // Every agent is drawn: one body (Tripo bike or car, ridden bike, Kenney body or bus) per pose.
-    const bodies = meshes.filter((m) => /^(tripo|tripo-car|bike|kenney|bus)(:|$)/.test(m.name)).reduce((n, m) => n + m.count, 0);
+    // Every agent is drawn: one body (vehicle model, ridden procedural bike, car body or bus) per pose.
+    const bodies = meshes.filter((m) => /^(bike-body|bike|car|bus)(:|$)/.test(m.name)).reduce((n, m) => n + m.count, 0);
     expect(bodies).toBe(poses.length);
-    // Kenney bodies are the loaded Car Kit meshes, not the box-car stand-in.
-    expect(meshes.filter((m) => m.name.startsWith('kenney:')).every((m) => triangles(m.geometry) > 500)).toBe(true);
+    // Car bodies are the loaded vehicle models, not the box-car stand-in.
+    expect(meshes.filter((m) => m.name.startsWith('car:')).every((m) => triangles(m.geometry) > 500)).toBe(true);
     const tris = meshes.reduce((n, m) => n + m.count * triangles(m.geometry), 0);
     expect(tris).toBeLessThanOrEqual(250_000);
-    // Loaded Tripo bodies replace the procedural bikes, with their riders in sets of their own.
+    // Loaded vehicle models replace the procedural bikes, with their riders in sets of their own.
     expect(meshes.filter((m) => m.name.startsWith('bike:'))).toEqual([]);
-    expect(meshes.filter((m) => m.name.startsWith('tripo:')).map((m) => m.name).sort()).toEqual(MOTORBIKE_TYPES.map((t) => `tripo:${t}`).sort());
-    // Car bodies with a Tripo model draw it in place of the Kenney body.
-    const tripoCars = meshes.filter((m) => m.name.startsWith('tripo-car:')).map((m) => m.name.slice('tripo-car:'.length));
-    expect(tripoCars.length).toBeGreaterThan(0);
-    expect(tripoCars.every((key) => key in TRIPO_MODELS && !meshes.some((m) => m.name === `kenney:${key}`))).toBe(true);
+    expect(meshes.filter((m) => m.name.startsWith('bike-body:')).map((m) => m.name).sort()).toEqual(MOTORBIKE_TYPES.map((t) => `bike-body:${t}`).sort());
+    // Every model draws its own wheels: four per car, truck and bus, two per motorbike, in one
+    // shared set per wheel kind, and no generated stand-in wheel.
+    const wheelSets = meshes.filter((m) => m.name.startsWith('wheel:'));
+    expect(wheelSets.map((m) => m.name)).not.toContain('wheel:unit');
+    expect(wheelSets.length).toBe(5);
+    const bikesN = poses.filter((p) => p.kind === 'motorbike').length;
+    expect(wheelSets.reduce((n, m) => n + m.count, 0)).toBe(2 * bikesN + 4 * (poses.length - bikesN));
+    // Taxis wear their fleet liveries; other cars take paint variants on their paint texels.
+    const taxi = setNamed(view.group, 'car:taxi');
+    const lookA = /** @type {import('three').InstancedBufferAttribute} */ (taxi.geometry.getAttribute('lookA'));
+    const liveries = poses.filter((p) => p.model === 'taxi').map((p) => lookRgb(resolveLook(p).paintA));
+    expect(taxi.count).toBe(liveries.length);
+    for (let i = 0; i < taxi.count; i += 1) {
+      expect(liveries.some((c) => c.every((x, j) => Math.abs(x - [lookA.getX(i), lookA.getY(i), lookA.getZ(i)][j]) < 1e-6))).toBe(true);
+    }
+    expect(new Set(liveries.map((c) => c.join())).size).toBeGreaterThan(1);
+    for (const m of meshes.filter((x) => x.name.startsWith('car:') || x.name.startsWith('bike-body:'))) {
+      expect([...m.geometry.getAttribute('paint').array], m.name).toContain(PAINT_BODY);
+    }
     const riders = meshes.filter((m) => m.name.startsWith('rider:') && m.name !== 'rider:fallen');
     expect(riders.length).toBeGreaterThan(0);
     expect(riders.every((m) => triangles(m.geometry) > 300)).toBe(true);
@@ -222,6 +237,24 @@ describe('instanced traffic view', () => {
     expect(meshes.filter((m) => m.name.startsWith('pillion:')).map((m) => m.name).sort()).toEqual(MOTORBIKE_TYPES.map((t) => `pillion:${t}`).sort());
     expect(setNamed(view.group, 'lamp:brake').count).toBeGreaterThan(0);
     expect(errors).not.toHaveBeenCalled();
+    view.dispose();
+  });
+
+  it('spins the wheels of a vehicle model with the distance travelled', async () => {
+    const view = createActorViews(fixture, assets);
+    const car = agent('npc-1', 'car', 10);
+    view.update(null, frameWith(1, [car]), 1, true);
+    await settle();
+    /** @returns {number[]} The first wheel instance matrix. */
+    const firstWheel = () => {
+      const set = drawn(view.group).find((m) => m.name.startsWith('wheel:') && m.name !== 'wheel:unit');
+      if (!set) throw new Error('no wheel set drawn');
+      return [...set.instanceMatrix.array.slice(0, 16)];
+    };
+    view.update(null, frameWith(2, [car]), 1, true);
+    const before = firstWheel();
+    view.update(null, frameWith(3, [car]), 1, true);
+    expect(firstWheel()).not.toEqual(before);
     view.dispose();
   });
 
@@ -292,7 +325,7 @@ describe('instanced traffic view', () => {
     view.update(null, frameWith(1, [car, bike]), 1, true);
     await settle();
     view.update(null, frameWith(2, [car, bike]), 1, true);
-    const body = drawn(view.group).find((m) => m.name.startsWith('kenney:'));
+    const body = drawn(view.group).find((m) => m.name.startsWith('car:'));
     expect(body).toBeDefined();
     const lookA = /** @type {import('three').InstancedBufferAttribute} */ (body?.geometry.getAttribute('lookA'));
     expect(lookA.getW(0)).toBeLessThan(0.5);
@@ -322,7 +355,7 @@ describe('instanced traffic view', () => {
     expect(debrisCount()).toBe(3);
     view.update(null, frameWith(3, [other]), 1, true);
     expect(debrisCount()).toBe(0);
-    expect(drawn(view.group).filter((m) => m.name.startsWith('kenney:')).reduce((n, m) => n + m.count, 0)).toBe(0);
+    expect(drawn(view.group).filter((m) => m.name.startsWith('car:')).reduce((n, m) => n + m.count, 0)).toBe(0);
     view.dispose();
   });
 });
@@ -357,22 +390,21 @@ describe('pedestrians', () => {
 });
 
 describe('paint mask', () => {
-  it('paints only the body cells of a Car Kit model, so glass, tyres and lamps keep their colour', async () => {
-    const gltf = await loadFile(KENNEY_BODIES.sedan.glb);
-    const parts = kenneyParts(gltf, KENNEY_BODIES.sedan.paint);
+  it('paints only the paint row of a vehicle model, so glass, tyres and lamps keep their colour', async () => {
+    const gltf = await loadFile(CAR_BODIES.sedan.glb);
+    const parts = modelParts(gltf, CAR_BODIES.sedan.paint, CAR_WHEELS);
     const uv = parts.body.getAttribute('uv');
     const paint = parts.body.getAttribute('paint');
     let painted = 0;
     let fixed = 0;
     for (let t = 0; t < uv.count; t += 3) {
-      const col = Math.floor(((uv.getX(t) + uv.getX(t + 1) + uv.getX(t + 2)) / 3) * 8);
       const row = Math.floor(((uv.getY(t) + uv.getY(t + 1) + uv.getY(t + 2)) / 3) * 4);
       const p = paint.getX(t);
-      if (col === 6 && row === 1) {
+      if (row === 0) {
         expect(p).toBe(PAINT_BODY);
         painted += 1;
       } else {
-        // Glass and tyre cells are among these: dark greys in row 2, lamps in row 3.
+        // Trim, glass, lamps and materials are rows 1 to 3.
         expect(p).toBe(0);
         fixed += 1;
       }
@@ -381,6 +413,7 @@ describe('paint mask', () => {
     expect(fixed).toBeGreaterThan(50);
     expect(parts.wheel && [...parts.wheel.getAttribute('paint').array].every((x) => x === 0)).toBe(true);
     expect(parts.pivots).toHaveLength(4);
+    expect(parts.pivots.map((p) => p.right)).toEqual([false, true, false, true]);
   });
 
   it('keeps fixed texels under a non-white variant and repaints painted ones', () => {
@@ -471,30 +504,38 @@ describe('procedural models and riders', () => {
   });
 });
 
-describe('Tripo bodies', () => {
-  it('fits every Tripo model to its footprint in the Kenney frame, with fixed paint', async () => {
-    for (const spec of Object.values(TRIPO_MODELS)) {
-      const parts = tripoParts(await loadFile(spec.glb), spec);
-      const size = parts.box.getSize(new Vector3());
-      expect(size.z).toBeCloseTo(spec.lengthM, 4);
-      if (spec.widthM) expect(size.x).toBeCloseTo(spec.widthM, 4);
-      expect(parts.box.min.y).toBeCloseTo(0, 6);
-      expect((parts.box.min.x + parts.box.max.x) / 2).toBeCloseTo(0, 6);
-      expect((parts.box.min.z + parts.box.max.z) / 2).toBeCloseTo(0, 6);
+describe('vehicle models', () => {
+  it('stands every model on the ground, centred, with its wheels on their axles', async () => {
+    for (const [key, spec] of [...Object.entries(CAR_BODIES), ...Object.entries(SWAP_BODIES)]) {
+      const bike = /** @type {readonly string[]} */ (MOTORBIKE_TYPES).includes(key);
+      const parts = modelParts(await loadFile(spec.glb), spec.paint, bike ? BIKE_WHEELS : CAR_WHEELS);
+      expect(parts.box.min.y, key).toBeCloseTo(0, 4);
+      expect((parts.box.min.x + parts.box.max.x) / 2, key).toBeCloseTo(0, 2);
+      expect((parts.box.min.z + parts.box.max.z) / 2, key).toBeCloseTo(0, 2);
       expect(parts.body.index).toBeNull();
-      const paint = parts.body.getAttribute('paint');
-      expect(paint.count).toBe(parts.body.getAttribute('position').count);
-      expect(Array.from(/** @type {Float32Array} */ (paint.array)).every((p) => p === FIXED)).toBe(true);
-      expect(triangles(parts.body)).toBeLessThanOrEqual(5000);
+      expect(parts.wheel, key).not.toBeNull();
+      expect(parts.pivots).toHaveLength(bike ? 2 : 4);
+      expect(parts.pivots[0].z, key).toBeGreaterThan(0);
+      expect(parts.pivots[parts.pivots.length - 1].z, key).toBeLessThan(0);
+      const paint = [...parts.body.getAttribute('paint').array];
+      expect(paint.includes(PAINT_BODY), key).toBe(spec.paint.length > 0);
+      if (bike) {
+        // The rider and the passenger sit on the model's anchors, the rider ahead.
+        expect(parts.anchors.seat[0]).toBeGreaterThan(parts.anchors.pillion[0]);
+        for (const a of [parts.anchors.seat, parts.anchors.pillion]) {
+          expect(a[1]).toBeGreaterThan(0.5);
+          expect(a[1]).toBeLessThan(1.1);
+        }
+      }
     }
     pending = [];
   });
 
-  it('keeps the procedural bikes, the bus and the Kenney cars, with their wheels, when the Tripo GLBs fail to load', async () => {
+  it('keeps the procedural bikes, the bus and the box car, with generated wheels, when the vehicle models fail to load', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     const failing = {
       loadModel: (/** @type {string} */ path) => {
-        if (path.startsWith('models/tripo/')) {
+        if (path.startsWith('models/vehicles/')) {
           const p = Promise.reject(new Error(`no ${path}`));
           pending.push(p.catch(() => {}));
           return p;
@@ -509,13 +550,14 @@ describe('Tripo bodies', () => {
     await settle();
     view.update(null, frameWith(2, poses), 1, true);
     const names = drawn(view.group).map((m) => m.name);
-    expect(names.filter((n) => n.startsWith('tripo'))).toEqual([]);
-    expect(names).toContain('kenney:taxi');
+    expect(names.filter((n) => n.startsWith('bike-body:'))).toEqual([]);
+    expect(names).toContain('car:taxi');
     expect(names.filter((n) => n.startsWith('bike:')).length).toBe(2);
-    // Two bikes with two wheels each, and the bus's generated wheels on both sides.
-    expect(setNamed(view.group, 'wheel:unit').count).toBe(4 + 2 * buildBus().wheels.length);
+    // Two bikes with two wheels each, the bus's generated wheels on both sides and the box car's four.
+    expect(setNamed(view.group, 'wheel:unit').count).toBe(4 + 2 * buildBus().wheels.length + 4);
     expect(triangles(setNamed(view.group, 'bus').geometry)).toBe(triangles(buildBus().body));
-    expect(errors.mock.calls.some((c) => String(c[0]).includes('models/tripo/'))).toBe(true);
+    expect(triangles(setNamed(view.group, 'car:taxi').geometry)).toBeLessThan(100);
+    expect(errors.mock.calls.some((c) => String(c[0]).includes('models/vehicles/'))).toBe(true);
     view.dispose();
   });
 });

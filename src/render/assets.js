@@ -5,7 +5,6 @@
 
 import { CanvasTexture, SRGBColorSpace, TextureLoader } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { SIGN_TEXTURE_PX, signArt, signArtPath, signValueText } from './sign-art.js';
 
 /**
@@ -89,12 +88,11 @@ export function createSignTexture(code, value) {
 }
 
 /**
- * A glTF loader that also reads meshopt-compressed geometry (`EXT_meshopt_compression`, used by
- * the Tripo models to stay inside the model payload budget).
+ * A glTF loader for the shipped models (plain glTF 2.0, no compression extension).
  * @returns {GLTFLoader} Loader.
  */
 export function createGltfLoader() {
-  return new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  return new GLTFLoader();
 }
 
 /** @type {Map<string, Promise<import('three/addons/loaders/GLTFLoader.js').GLTF>>} */
@@ -103,8 +101,8 @@ const modelCache = new Map();
 const textureCache = new Map();
 
 /**
- * Loads a colour-map texture once per URL, set up like the textures of Kenney GLBs (sRGB, not
- * flipped), so procedural models can share a GLB's colour map.
+ * Loads a colour-map texture once per URL, set up like the textures of GLB files (sRGB, not
+ * flipped), so models can share one colour map or palette.
  * @param {string} path Path relative to `public/`.
  * @returns {Promise<import('three').Texture>} Texture.
  */

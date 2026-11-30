@@ -4,7 +4,7 @@
  * missing or broken model never blocks drawing.
  *
  * Node layout: `root` (ground position, `rotation.y = heading`, +X forward) → `lean` (roll) →
- * `model` (turns the Kenney frame, front +Z and left +X, to +X forward) → `body` (the body, wheels
+ * `model` (turns the vehicle frame, front +Z and left +X, to +X forward) → `body` (the body, wheels
  * and rider, hidden in the cockpit view) and the lamps. `mount` adds objects to `lean` (the
  * cockpit), so they roll with a motorbike.
  */
@@ -13,8 +13,10 @@ import {
   AnimationMixer,
   Box3,
   BoxGeometry,
+  BufferGeometry,
   ConeGeometry,
   CylinderGeometry,
+  Float32BufferAttribute,
   Group,
   Mesh,
   MeshBasicMaterial,
@@ -29,17 +31,18 @@ import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import { loadModel, loadTexture } from './assets.js';
 import { blinkOn, headingToYaw, leanAngle, leanToRoll, wheelOffsets } from './math.js';
 import { SKINNED_PROPORTIONS, applyProportions, bakeRider, characterFit } from './rider-bake.js';
-import { RIDERS } from './vehicles/index.js';
+import { PAINT_CELLS, RIDERS, SWAP_BODIES, VEHICLE_PALETTE } from './vehicles/index.js';
 import { createLookMaterial, setSingleLook } from './vehicles/look-material.js';
+import { BIKE_WHEELS } from './vehicles/model-config.js';
+import { modelParts, paintFromUv } from './vehicles/model-parts.js';
 import { buildMotorbike, MOTORBIKE_LENGTH_M } from './vehicles/motorbike.js';
 import { PALETTE_TEXTURE, unitWheel } from './vehicles/procedural.js';
-import { TRIPO_MODELS, tripoParts } from './vehicles/tripo.js';
 
 /** @typedef {import('./vehicles/model-config.js').ModelConfig} ModelConfig */
 /** @typedef {import('../contracts/telemetry.js').EgoState} EgoState */
 /** @typedef {import('./interpolate.js').DrawPose} DrawPose */
 
-/** Kenney frame to +X forward: rotating +Z by π/2 about +Y gives +X. */
+/** Vehicle frame to +X forward: rotating +Z by π/2 about +Y gives +X. */
 export const MODEL_YAW = Math.PI / 2;
 /** Helmet colour of the player's rider (a drawing choice). */
 const EGO_HELMET = 0xf2f2f0;
@@ -81,7 +84,7 @@ class PartKit {
   }
 
   /**
-   * Box mesh in the Kenney frame.
+   * Box mesh in the vehicle frame.
    * @param {number} sx Width (local X).
    * @param {number} sy Height.
    * @param {number} sz Length (local Z).
@@ -122,7 +125,7 @@ function generatedWheel(kit, radius, width, material) {
 }
 
 /**
- * Wheel pivot positions in the Kenney frame (x left, z forward), in `WheelState` order.
+ * Wheel pivot positions in the vehicle frame (x left, z forward), in `WheelState` order.
  * @param {'car' | 'motorbike'} kind Kind.
  * @param {number} lengthM Length.
  * @param {number} widthM Width.
@@ -202,17 +205,17 @@ function primitiveScooter(kit, config, L, W) {
 /**
  * Builds the procedural motorbike of a config with its rider, scaled to the footprint length.
  * The palette texture and the rider load asynchronously; until then the bike draws untextured
- * and riderless, and a failed load leaves it so (with a console error). When the type has a Tripo
- * body (`TRIPO_MODELS`), that body replaces the procedural one once it loads; its wheels are baked
- * in, so the generated tyres hide (their pivots stay for `update`) and the rider bakes after it,
- * onto its seat.
+ * and riderless, and a failed load leaves it so (with a console error). The type's vehicle model
+ * (`SWAP_BODIES`) replaces the procedural body once it loads: its wheels take the place of the
+ * generated tyres on their pivots, and the rider bakes after it, onto its `seat` anchor.
  * @param {PartKit} kit Part kit.
  * @param {ModelConfig} config Config with `procedural` set.
  * @param {number} L Length.
  * @param {() => boolean} isDisposed Whether the view was disposed meanwhile.
+ * @param {(body: Mesh) => void} onModel Called with the body mesh once the vehicle model replaced it.
  * @returns {{content: Group, wheels: Object3D[]}} Content and wheel pivots.
  */
-function proceduralBike(kit, config, L, isDisposed) {
+function proceduralBike(kit, config, L, isDisposed, onModel) {
   const type = /** @type {import('./vehicles/motorbike.js').MotorbikeType} */ (config.procedural);
   const bike = buildMotorbike(type);
   kit.own(bike.body);
@@ -236,40 +239,61 @@ function proceduralBike(kit, config, L, isDisposed) {
     content.add(pivot);
     return pivot;
   });
-  const spec = TRIPO_MODELS[type];
-  /** @type {Promise<boolean>} */
-  const textured = spec
-    ? loadModel(spec.glb)
-        .then((gltf) => {
-          if (isDisposed()) return false;
-          const parts = tripoParts(gltf, spec);
-          bodyMesh.geometry = kit.own(parts.body);
-          bodyMesh.material = kit.own(createLookMaterial({ map: parts.map, roughness: 0.5 }));
-          for (const tyre of tyres) tyre.visible = false;
-          return true;
-        })
-        .catch((err) => {
-          console.error(`Model ${spec.glb}: ${err instanceof Error ? err.message : String(err)}; drawing the procedural ${type}.`);
-          return false;
-        })
-    : Promise.resolve(false);
+  const spec = SWAP_BODIES[type];
+  /** @type {Promise<[number, number]>} */
+  const seat = loadModel(spec.glb)
+    .then((gltf) => {
+      if (isDisposed()) return bike.seat;
+      const parts = modelParts(gltf, spec.paint, BIKE_WHEELS);
+      if (!parts.wheel) throw new Error(`${spec.glb} lacks its wheel nodes`);
+      const own = kit.own(createLookMaterial({ roughness: 0.5 }));
+      setSingleLook(own, config.color, EGO_HELMET, 1);
+      loadVehiclePalette(own);
+      bodyMesh.geometry = kit.own(parts.body);
+      bodyMesh.material = own;
+      const wheel = kit.own(parts.wheel);
+      parts.pivots.forEach((p, i) => {
+        wheels[i]?.position.set(p.x, p.y, p.z);
+        tyres[i].geometry = wheel;
+        tyres[i].material = own;
+        tyres[i].scale.set(1, 1, 1);
+      });
+      onModel(bodyMesh);
+      return parts.anchors.seat ?? bike.seat;
+    })
+    .catch((err) => {
+      console.error(`Model ${spec.glb}: ${err instanceof Error ? err.message : String(err)}; drawing the procedural ${type}.`);
+      return bike.seat;
+    });
   loadTexture(PALETTE_TEXTURE)
     .then((texture) => {
       material.map = texture;
       material.needsUpdate = true;
     })
     .catch((err) => console.error(`Texture ${PALETTE_TEXTURE}: ${err instanceof Error ? err.message : String(err)}`));
-  textured
-    .then((tripo) => loadModel(RIDERS[0]).then((gltf) => ({ tripo, gltf })))
-    .then(({ tripo, gltf }) => {
+  seat
+    .then((at) => loadModel(RIDERS[0]).then((gltf) => ({ at, gltf })))
+    .then(({ at, gltf }) => {
       if (isDisposed()) return;
-      const seat = tripo ? (spec?.seat ?? bike.seat) : bike.seat;
-      const rider = new Mesh(kit.own(bakeRider(gltf, 'drive', seat, bike.legPitch)), material);
+      const rider = new Mesh(kit.own(bakeRider(gltf, 'drive', at, bike.legPitch)), material);
       rider.castShadow = true;
       content.add(rider);
     })
     .catch((err) => console.error(`Rider ${RIDERS[0]}: ${err instanceof Error ? err.message : String(err)}; drawing the bike without a rider.`));
   return { content, wheels };
+}
+
+/**
+ * Sets the vehicle palette as a look material's map once it loads.
+ * @param {MeshStandardMaterial} material Look material.
+ */
+function loadVehiclePalette(material) {
+  loadTexture(VEHICLE_PALETTE)
+    .then((texture) => {
+      material.map = texture;
+      material.needsUpdate = true;
+    })
+    .catch((err) => console.error(`Texture ${VEHICLE_PALETTE}: ${err instanceof Error ? err.message : String(err)}`));
 }
 
 /**
@@ -304,7 +328,7 @@ function primitivePedestrian(kit, config, L, W) {
 /**
  * Fits a loaded GLB scene to the footprint: per-axis scale to width (X) and length (Z), the
  * geometric mean for height, centred on X/Z and standing on y = 0.
- * @param {Object3D} scene Cloned scene in the Kenney frame.
+ * @param {Object3D} scene Cloned scene in the vehicle frame.
  * @param {number} L Length.
  * @param {number} W Width.
  * @returns {Group} Fitted holder.
@@ -373,7 +397,7 @@ export function createVehicleView(options) {
     kind === 'car'
       ? boxCar(kit, config, L, W)
       : config.procedural
-        ? proceduralBike(kit, config, L, () => disposed)
+        ? proceduralBike(kit, config, L, () => disposed, (mesh) => fitLamps([mesh]))
         : primitiveScooter(kit, config, L, W);
   let content = built.content;
   /** @type {Object3D[]} */
@@ -386,15 +410,38 @@ export function createVehicleView(options) {
   lenses.userData.egoBody = true;
   model.add(lenses);
   const lampKit = options.lamps ? buildLamps(kit, model, lenses, kind, L, W, config.heightM) : null;
+  /**
+   * Moves the lamp lenses onto the lamps of a loaded model.
+   * @param {Mesh[]} meshes Body meshes of the model, placed in the view.
+   */
+  function fitLamps(meshes) {
+    if (lampKit) lampKit.fit(lampLenses(meshes, lenses));
+  }
   castShadows(root);
 
-  /** Swaps in the Kenney-style GLB of `config.glb`, with its named wheel nodes. */
+  /**
+   * Swaps in the vehicle model of `config.glb`, with its named wheel nodes, painted in
+   * `config.color` with the vehicle palette.
+   */
   const loadGlb = () => {
     if (!config.glb) return;
     loadModel(config.glb)
       .then((gltf) => {
         if (disposed) return;
         const scene = gltf.scene.clone(true);
+        const look = kit.own(createLookMaterial({ roughness: 0.5 }));
+        setSingleLook(look, config.color, null, 1);
+        loadVehiclePalette(look);
+        /** @type {Mesh[]} */
+        const bodyMeshes = [];
+        scene.traverse((o) => {
+          if (!(o instanceof Mesh)) return;
+          // The clone shares the cached geometry: paint a non-indexed copy instead.
+          const wheel = config.wheelNodes.includes(o.name);
+          o.geometry = kit.own(paintFromUv(o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone(), wheel ? [] : PAINT_CELLS));
+          o.material = look;
+          if (!wheel) bodyMeshes.push(o);
+        });
         const holder = fitToFootprint(scene, L, W);
         /** @type {Object3D[]} */
         const found = [];
@@ -411,6 +458,7 @@ export function createVehicleView(options) {
         content = holder;
         body.add(content);
         castShadows(content);
+        fitLamps(bodyMeshes);
         if (found.length === built.wheels.length) {
           wheels = found;
         } else {
@@ -423,28 +471,7 @@ export function createVehicleView(options) {
         console.error(`Model ${config.glb}: ${err instanceof Error ? err.message : String(err)}; drawing the generated ${kind}.`);
       });
   };
-  const tripo = config.tripo ? TRIPO_MODELS[config.tripo] : undefined;
-  if (tripo) {
-    // A Tripo body has its wheels baked in: the generated wheels hide, their pivots stay for
-    // `update`. The GLB is the fallback, so the two loads never race.
-    loadModel(tripo.glb)
-      .then((gltf) => {
-        if (disposed) return;
-        const parts = tripoParts(gltf, tripo);
-        const mesh = new Mesh(kit.own(parts.body), kit.own(createLookMaterial({ map: parts.map, roughness: 0.5 })));
-        mesh.castShadow = true;
-        body.remove(content);
-        content = fitToFootprint(mesh, L, W);
-        body.add(content);
-        wheels = built.wheels;
-      })
-      .catch((err) => {
-        console.error(`Model ${tripo.glb}: ${err instanceof Error ? err.message : String(err)}; drawing ${config.glb ?? `the generated ${kind}`}.`);
-        loadGlb();
-      });
-  } else {
-    loadGlb();
-  }
+  loadGlb();
 
   return {
     root,
@@ -484,34 +511,126 @@ export function createVehicleView(options) {
 }
 
 /**
- * Head, brake and indicator lamps plus a headlight spot and beam, in the Kenney frame.
+ * Lamp lenses taken from a loaded model: its headlamp, tail-lamp and indicator triangles, in the
+ * lens frame and pushed 1 cm out along their face normals, so the lit lenses lie on the modelled
+ * lamps whatever the body shape. A role the model lacks is null.
+ * @typedef {object} LampLenses
+ * @property {BufferGeometry | null} head Headlamp lenses.
+ * @property {BufferGeometry | null} brake Tail-lamp lenses.
+ * @property {BufferGeometry | null} left Left (+X) indicators, front and rear.
+ * @property {BufferGeometry | null} right Right indicators.
+ * @property {number} headY Mean headlamp height, for the headlight spot and beam.
+ * @property {number} headZ Front-most headlamp point.
+ */
+
+/** Palette cells `[column, row]` of the lamp roles (`tools/blender/manifest.json`). */
+const LAMP_CELLS = Object.freeze({ head: [2, 2], brake: [3, 2], indicator: [4, 2] });
+/** How far the lit lenses stand off the modelled lamps, in metres. */
+const LENS_OFFSET_M = 0.01;
+
+/**
+ * Collects the lamp triangles of model meshes (non-indexed, with `uv` into the vehicle palette)
+ * as lens geometry in the frame of `frame`.
+ * @param {Mesh[]} meshes Model meshes, already placed under `frame`.
+ * @param {Object3D} frame Frame of the lenses.
+ * @returns {LampLenses} Lenses.
+ */
+export function lampLenses(meshes, frame) {
+  frame.updateWorldMatrix(true, false);
+  const toFrame = frame.matrixWorld.clone().invert();
+  /** @type {Record<'head' | 'brake' | 'left' | 'right', number[]>} */
+  const out = { head: [], brake: [], left: [], right: [] };
+  const a = new Vector3();
+  const b = new Vector3();
+  const c = new Vector3();
+  const n = new Vector3();
+  const e = new Vector3();
+  let headY = 0;
+  let headZ = -Infinity;
+  for (const mesh of meshes) {
+    mesh.updateWorldMatrix(true, false);
+    const m = toFrame.clone().multiply(mesh.matrixWorld);
+    const uv = mesh.geometry.getAttribute('uv');
+    const pos = mesh.geometry.getAttribute('position');
+    if (!uv || !pos || mesh.geometry.index) continue;
+    for (let t = 0; t + 2 < uv.count; t += 3) {
+      const col = Math.floor(((uv.getX(t) + uv.getX(t + 1) + uv.getX(t + 2)) / 3) * 8);
+      const row = Math.floor(((uv.getY(t) + uv.getY(t + 1) + uv.getY(t + 2)) / 3) * 4);
+      const is = (/** @type {readonly number[]} */ cell) => cell[0] === col && cell[1] === row;
+      const role = is(LAMP_CELLS.head) ? 'head' : is(LAMP_CELLS.brake) ? 'brake' : is(LAMP_CELLS.indicator) ? 'indicator' : null;
+      if (!role) continue;
+      a.fromBufferAttribute(pos, t).applyMatrix4(m);
+      b.fromBufferAttribute(pos, t + 1).applyMatrix4(m);
+      c.fromBufferAttribute(pos, t + 2).applyMatrix4(m);
+      n.subVectors(b, a).cross(e.subVectors(c, a));
+      if (n.lengthSq() === 0) continue;
+      n.normalize().multiplyScalar(LENS_OFFSET_M);
+      const key = role === 'indicator' ? (a.x + b.x + c.x >= 0 ? 'left' : 'right') : role;
+      for (const p of [a, b, c]) {
+        p.add(n);
+        out[key].push(p.x, p.y, p.z);
+        if (role === 'head') {
+          headY += p.y;
+          headZ = Math.max(headZ, p.z);
+        }
+      }
+    }
+  }
+  /**
+   * @param {number[]} v Positions.
+   * @returns {BufferGeometry | null} Geometry, or null without positions.
+   */
+  const geometry = (v) => {
+    if (v.length === 0) return null;
+    const g = new BufferGeometry();
+    g.setAttribute('position', new Float32BufferAttribute(v, 3));
+    return g;
+  };
+  const headCount = out.head.length / 3;
+  return {
+    head: geometry(out.head),
+    brake: geometry(out.brake),
+    left: geometry(out.left),
+    right: geometry(out.right),
+    headY: headCount > 0 ? headY / headCount : 0,
+    headZ,
+  };
+}
+
+/**
+ * Head, brake and indicator lamps plus a headlight spot and beam, in the vehicle frame. The lenses
+ * start as boxes on the footprint (for the generated stand-in) and move onto the modelled lamps
+ * through `fit` once the vehicle model loads; a fitted lens shows only while its lamp is lit.
  * @param {PartKit} kit Part kit.
- * @param {Group} model Model group (Kenney frame), for the headlight spot and beam.
+ * @param {Group} model Model group (vehicle frame), for the headlight spot and beam.
  * @param {Group} lenses Group in the same frame for the lamp lenses.
  * @param {'car' | 'motorbike'} kind Kind.
  * @param {number} L Length.
  * @param {number} W Width.
  * @param {number} H Height.
- * @returns {{update: (s: LampState) => void, dispose: () => void}} Lamp controller.
+ * @returns {{update: (s: LampState) => void, fit: (found: LampLenses) => void, dispose: () => void}} Lamp controller.
  */
 function buildLamps(kit, model, lenses, kind, L, W, H) {
   const head = kit.own(new MeshBasicMaterial({ color: 0x777766 }));
   const brake = kit.own(new MeshBasicMaterial({ color: 0x551111 }));
   const indL = kit.own(new MeshBasicMaterial({ color: 0x664411 }));
   const indR = kit.own(new MeshBasicMaterial({ color: 0x664411 }));
-  const y = kind === 'car' ? H * 0.45 : H * 0.72;
-  const zf = L / 2 + 0.01;
+  let y = kind === 'car' ? H * 0.45 : H * 0.72;
+  let zf = L / 2 + 0.01;
   const zr = -L / 2 - 0.01;
+  /** @type {Record<'head' | 'brake' | 'left' | 'right', Mesh[]>} */
+  const boxes = { head: [], brake: [], left: [], right: [] };
   const xs = kind === 'car' ? [W / 2 - 0.25, -(W / 2 - 0.25)] : [0];
   for (const x of xs) {
-    lenses.add(kit.box(0.28, 0.12, 0.04, head, [x, y, zf]));
-    lenses.add(kit.box(0.28, 0.1, 0.04, brake, [x, y, zr]));
+    boxes.head.push(kit.box(0.28, 0.12, 0.04, head, [x, y, zf]));
+    boxes.brake.push(kit.box(0.28, 0.1, 0.04, brake, [x, y, zr]));
   }
   const xi = kind === 'car' ? W / 2 - 0.06 : 0.2;
   for (const z of [zf, zr]) {
-    lenses.add(kit.box(0.1, 0.07, 0.04, indL, [xi, y + 0.1, z]));
-    lenses.add(kit.box(0.1, 0.07, 0.04, indR, [-xi, y + 0.1, z]));
+    boxes.left.push(kit.box(0.1, 0.07, 0.04, indL, [xi, y + 0.1, z]));
+    boxes.right.push(kit.box(0.1, 0.07, 0.04, indR, [-xi, y + 0.1, z]));
   }
+  for (const list of Object.values(boxes)) for (const box of list) lenses.add(box);
   const spot = new SpotLight(0xfff4d6, 0, 40, 0.5, 0.5, 1.2);
   spot.position.set(0, y, zf);
   const target = new Object3D();
@@ -525,6 +644,10 @@ function buildLamps(kit, model, lenses, kind, L, W, H) {
   const beam = new Mesh(kit.own(new ConeGeometry(1, 1, 16, 1, true)), beamMaterial);
   beam.rotation.x = -Math.PI / 2; // apex towards the lamp, opening forwards (+Z)
   model.add(beam);
+  const materials = { head, brake, left: indL, right: indR };
+  /** Lenses fitted onto the modelled lamps, shown only while lit so the model's lamps show by day. */
+  /** @type {Partial<Record<'head' | 'brake' | 'left' | 'right', Mesh>>} */
+  const fitted = {};
 
   return {
     update(s) {
@@ -544,6 +667,27 @@ function buildLamps(kit, model, lenses, kind, L, W, H) {
       beam.scale.set(spread, reach, spread * 0.6);
       beam.position.set(0, y, zf + reach / 2);
       beamMaterial.opacity = 0.035 * s.night;
+      if (fitted.head) fitted.head.visible = s.head !== 'off';
+      if (fitted.brake) fitted.brake.visible = s.brake;
+      if (fitted.left) fitted.left.visible = s.left;
+      if (fitted.right) fitted.right.visible = s.right;
+    },
+    fit(found) {
+      for (const role of /** @type {const} */ (['head', 'brake', 'left', 'right'])) {
+        const geometry = found[role];
+        if (!geometry) continue;
+        for (const box of boxes[role]) lenses.remove(box);
+        const lens = new Mesh(kit.own(geometry), materials[role]);
+        lens.name = `lamp-${role}`;
+        lens.visible = false;
+        fitted[role] = lens;
+        lenses.add(lens);
+      }
+      if (found.head) {
+        y = found.headY;
+        zf = found.headZ;
+        spot.position.set(0, y, zf);
+      }
     },
     dispose() {
       spot.dispose();

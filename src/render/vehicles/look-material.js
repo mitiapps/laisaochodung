@@ -2,7 +2,7 @@
  * Material for every vehicle, rider and debris mesh: a textured `MeshStandardMaterial` whose
  * shader is patched to repaint only the paint of a model.
  *
- * Kenney models sample one shared colour map, so a plain instance colour would tint glass, tyres
+ * Vehicle models sample one shared palette, so a plain instance colour would tint glass, tyres
  * and lamps as well. Each vertex therefore carries a `paint` channel (0 fixed, 1 body paint,
  * 2 second paint) and each instance two colours:
  *

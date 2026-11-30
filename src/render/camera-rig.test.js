@@ -47,13 +47,14 @@ function horizon(camera) {
 
 /**
  * Side profiles of the drawn vehicles along their centreline, `[along, height]` from rear to
- * front (heading 0, +X forward). The sedan is the Car Kit model as fitted to the 4.5 × 1.8 m
- * footprint (the fit keeps the model's proportions, so its roof stands 1.89 m high); the scooter
- * is the procedural scooter, 1.85 m long, with its rider's head at about 1.7 m above the seat.
+ * front (heading 0, +X forward), measured on the shipped models: the sedan model as fitted to the
+ * 4.5 × 1.8 m footprint (the fit keeps the model's proportions, so its roof stands 1.46 m high),
+ * and the scooter model at the 1.85 m player length with its rider, whose helmet tops out at
+ * about 1.37 m.
  */
 const PROFILES = Object.freeze({
-  car: { frontM: 2.25, points: [[-2.25, 1.02], [-1.5, 0.93], [-1.25, 1.3], [-1, 1.82], [-0.75, 1.89], [0.25, 1.89], [0.5, 1.78], [0.75, 1.16], [1.25, 1.0], [2, 1.04], [2.25, 0.58]] },
-  motorbike: { frontM: 0.925, points: [[-0.925, 0.7], [-0.4, 0.95], [-0.2, 1.7], [0.0, 1.45], [0.5, 1.08], [0.925, 0.6]] },
+  car: { frontM: 2.25, points: [[-2.25, 0.86], [-2.2, 0.97], [-2.1, 1.02], [-1.55, 1.04], [-1.3, 1.19], [-1.05, 1.33], [-0.8, 1.43], [-0.1, 1.46], [0.1, 1.46], [0.9, 1.07], [1.35, 0.97], [1.75, 0.92], [2.1, 0.86], [2.25, 0.73]] },
+  motorbike: { frontM: 0.925, points: [[-0.925, 0.8], [-0.68, 0.72], [-0.39, 1.34], [-0.19, 1.37], [0.0, 1.28], [0.24, 1.02], [0.49, 1.14], [0.73, 0.92], [0.925, 0.43]] },
 });
 
 describe('the chase camera', () => {

@@ -3,9 +3,9 @@
  * up most of the traffic in Ho Chi Minh City. No CC0 motor scooter exists, so both are our own
  * meshes, built from extruded side-profile outlines (body, seat, leg shield, mudguards) plus a
  * few rods (fork, handlebar, exhaust). Wheels are separate (`unitWheel`) so they can spin. The
- * third type, a sport bike, has a Tripo body only; the underbone mesh is its procedural stand-in.
+ * third type, a sport bike, has a vehicle model only; the underbone mesh is its procedural stand-in.
  *
- * Kenney frame: front +Z, left +X, up +Y, ground at y = 0, centred between the axles. Sizes are
+ * Vehicle frame: front +Z, left +X, up +Y, ground at y = 0, centred between the axles. Sizes are
  * real metres for a 1.9 m bike (Honda Vision and Wave class); instances scale them uniformly to
  * the pose length.
  */
@@ -34,7 +34,7 @@ import { boxPart, CELL, FIXED, merge, PAINT_BODY, profilePart, rodPart } from '.
  * @property {number} widthM Nominal width (handlebar span).
  * @property {number} heightM Nominal height without rider.
  * @property {{brake: [number, number, number][], left: [number, number, number][], right: [number, number, number][]}} lamps
- *   Lamp centres in the Kenney frame.
+ *   Lamp centres in the vehicle frame.
  */
 
 /** Motorbike types in variant order (`TrafficParams.models.motorbike.variants` picks one each). */
@@ -195,11 +195,11 @@ function scooter() {
     lamps: {
       brake: [[0, 0.68, -0.97]],
       left: [
-        [0.2, 0.92, 0.6],
+        [0.13, 0.89, 0.64],
         [0.12, 0.66, -0.92],
       ],
       right: [
-        [-0.2, 0.92, 0.6],
+        [-0.13, 0.89, 0.64],
         [-0.12, 0.66, -0.92],
       ],
     },
@@ -350,7 +350,7 @@ function underbone() {
 export function buildMotorbike(type) {
   if (type === 'scooter') return scooter();
   if (type === 'underbone') return underbone();
-  // No procedural sport bike: the underbone stands in until (or instead of) its Tripo body.
+  // No procedural sport bike: the underbone stands in until (or instead of) its vehicle model.
   if (type === 'sportbike') return { ...underbone(), type: 'sportbike' };
   throw new Error(`Unknown motorbike type ${String(type)}`);
 }

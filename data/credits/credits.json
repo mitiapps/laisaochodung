@@ -1,113 +1,5 @@
 [
   {
-    "file": "models/car-kit/sedan.glb",
-    "title": "Car Kit 3.1: Sedan",
-    "author": "Kenney",
-    "sourceUrl": "https://kenney.nl/assets/car-kit",
-    "licence": "CC0 1.0",
-    "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-    "ownWork": false
-  },
-  {
-    "file": "models/car-kit/taxi.glb",
-    "title": "Car Kit 3.1: Taxi",
-    "author": "Kenney",
-    "sourceUrl": "https://kenney.nl/assets/car-kit",
-    "licence": "CC0 1.0",
-    "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-    "ownWork": false
-  },
-  {
-    "file": "models/car-kit/hatchback-sports.glb",
-    "title": "Car Kit 3.1: Hatchback (sports)",
-    "author": "Kenney",
-    "sourceUrl": "https://kenney.nl/assets/car-kit",
-    "licence": "CC0 1.0",
-    "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-    "ownWork": false
-  },
-  {
-    "file": "models/car-kit/Textures/colormap.png",
-    "title": "Car Kit 3.1: colour map texture",
-    "author": "Kenney",
-    "sourceUrl": "https://kenney.nl/assets/car-kit",
-    "licence": "CC0 1.0",
-    "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-    "ownWork": false
-  },
-  {
-    "file": "models/car-kit/suv.glb",
-    "title": "Car Kit 3.1: SUV",
-    "author": "Kenney",
-    "sourceUrl": "https://kenney.nl/assets/car-kit",
-    "licence": "CC0 1.0",
-    "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-    "ownWork": false
-  },
-  {
-    "file": "models/car-kit/van.glb",
-    "title": "Car Kit 3.1: Van",
-    "author": "Kenney",
-    "sourceUrl": "https://kenney.nl/assets/car-kit",
-    "licence": "CC0 1.0",
-    "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-    "ownWork": false
-  },
-  {
-    "file": "models/car-kit/truck.glb",
-    "title": "Car Kit 3.1: Truck",
-    "author": "Kenney",
-    "sourceUrl": "https://kenney.nl/assets/car-kit",
-    "licence": "CC0 1.0",
-    "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-    "ownWork": false
-  },
-  {
-    "file": "models/car-kit/delivery.glb",
-    "title": "Car Kit 3.1: Delivery van",
-    "author": "Kenney",
-    "sourceUrl": "https://kenney.nl/assets/car-kit",
-    "licence": "CC0 1.0",
-    "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-    "ownWork": false
-  },
-  {
-    "file": "models/car-kit/truck-flat.glb",
-    "title": "Car Kit 3.1: Flatbed truck",
-    "author": "Kenney",
-    "sourceUrl": "https://kenney.nl/assets/car-kit",
-    "licence": "CC0 1.0",
-    "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-    "ownWork": false
-  },
-  {
-    "file": "models/car-kit/debris-bumper.glb",
-    "title": "Car Kit 3.1: Debris: bumper",
-    "author": "Kenney",
-    "sourceUrl": "https://kenney.nl/assets/car-kit",
-    "licence": "CC0 1.0",
-    "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-    "ownWork": false
-  },
-  {
-    "file": "models/car-kit/debris-door.glb",
-    "title": "Car Kit 3.1: Debris: door",
-    "author": "Kenney",
-    "sourceUrl": "https://kenney.nl/assets/car-kit",
-    "licence": "CC0 1.0",
-    "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-    "ownWork": false
-  },
-  {
-    "file": "models/car-kit/debris-tire.glb",
-    "title": "Car Kit 3.1: Debris: tyre",
-    "author": "Kenney",
-    "sourceUrl": "https://kenney.nl/assets/car-kit",
-    "licence": "CC0 1.0",
-    "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
-    "ownWork": false
-  },
-  {
     "file": "models/mini-characters/character-male-a.glb",
     "title": "Mini Characters 2.0: Character Male A",
     "author": "Kenney",
@@ -414,133 +306,147 @@
     "ownWork": true
   },
   {
-    "file": "models/tripo/scooter.glb",
-    "title": "Step-through scooter (AI-generated 3D model)",
-    "author": "Generated with Tripo AI (tripo3d.ai)",
-    "sourceUrl": "https://www.tripo3d.ai",
-    "licence": "CC BY 4.0 (Tripo free plan)",
-    "licenceUrl": "https://creativecommons.org/licenses/by/4.0/",
-    "creditLine": "3D model generated with Tripo AI (tripo3d.ai)",
-    "ownWork": false
+    "file": "models/vehicles/palette.png",
+    "title": "Bảng màu mô hình xe",
+    "author": "laisaochodung",
+    "sourceUrl": "https://github.com/mitiapps/laisaochodung/tree/main/tools/blender",
+    "licence": "Apache-2.0",
+    "licenceUrl": "https://www.apache.org/licenses/LICENSE-2.0",
+    "ownWork": true
   },
   {
-    "file": "models/tripo/underbone.glb",
-    "title": "Underbone moped (AI-generated 3D model)",
-    "author": "Generated with Tripo AI (tripo3d.ai)",
-    "sourceUrl": "https://www.tripo3d.ai",
-    "licence": "CC BY 4.0 (Tripo free plan)",
-    "licenceUrl": "https://creativecommons.org/licenses/by/4.0/",
-    "creditLine": "3D model generated with Tripo AI (tripo3d.ai)",
-    "ownWork": false
+    "file": "models/vehicles/scooter.glb",
+    "title": "Mô hình xe tay ga",
+    "author": "laisaochodung",
+    "sourceUrl": "https://github.com/mitiapps/laisaochodung/tree/main/tools/blender",
+    "licence": "Apache-2.0",
+    "licenceUrl": "https://www.apache.org/licenses/LICENSE-2.0",
+    "ownWork": true
   },
   {
-    "file": "models/tripo/bus.glb",
-    "title": "City bus (AI-generated 3D model)",
-    "author": "Generated with Tripo AI (tripo3d.ai)",
-    "sourceUrl": "https://www.tripo3d.ai",
-    "licence": "CC BY 4.0 (Tripo free plan)",
-    "licenceUrl": "https://creativecommons.org/licenses/by/4.0/",
-    "creditLine": "3D model generated with Tripo AI (tripo3d.ai)",
-    "ownWork": false
+    "file": "models/vehicles/underbone.glb",
+    "title": "Mô hình xe số",
+    "author": "laisaochodung",
+    "sourceUrl": "https://github.com/mitiapps/laisaochodung/tree/main/tools/blender",
+    "licence": "Apache-2.0",
+    "licenceUrl": "https://www.apache.org/licenses/LICENSE-2.0",
+    "ownWork": true
   },
   {
-    "file": "models/tripo/sportbike.glb",
-    "title": "Sport motorbike (AI-generated 3D model)",
-    "author": "Generated with Tripo AI (tripo3d.ai)",
-    "sourceUrl": "https://www.tripo3d.ai",
-    "licence": "CC BY 4.0 (Tripo free plan)",
-    "licenceUrl": "https://creativecommons.org/licenses/by/4.0/",
-    "creditLine": "3D model generated with Tripo AI (tripo3d.ai)",
-    "ownWork": false
+    "file": "models/vehicles/sportbike.glb",
+    "title": "Mô hình xe côn tay",
+    "author": "laisaochodung",
+    "sourceUrl": "https://github.com/mitiapps/laisaochodung/tree/main/tools/blender",
+    "licence": "Apache-2.0",
+    "licenceUrl": "https://www.apache.org/licenses/LICENSE-2.0",
+    "ownWork": true
   },
   {
-    "file": "models/tripo/sedan.glb",
-    "title": "Compact hatchback car (AI-generated 3D model)",
-    "author": "Generated with Tripo AI (tripo3d.ai)",
-    "sourceUrl": "https://www.tripo3d.ai",
-    "licence": "CC BY 4.0 (Tripo free plan)",
-    "licenceUrl": "https://creativecommons.org/licenses/by/4.0/",
-    "creditLine": "3D model generated with Tripo AI (tripo3d.ai)",
-    "ownWork": false
+    "file": "models/vehicles/sedan.glb",
+    "title": "Mô hình xe sedan",
+    "author": "laisaochodung",
+    "sourceUrl": "https://github.com/mitiapps/laisaochodung/tree/main/tools/blender",
+    "licence": "Apache-2.0",
+    "licenceUrl": "https://www.apache.org/licenses/LICENSE-2.0",
+    "ownWork": true
   },
   {
-    "file": "models/tripo/taxi.glb",
-    "title": "Taxi sedan (AI-generated 3D model)",
-    "author": "Generated with Tripo AI (tripo3d.ai)",
-    "sourceUrl": "https://www.tripo3d.ai",
-    "licence": "CC BY 4.0 (Tripo free plan)",
-    "licenceUrl": "https://creativecommons.org/licenses/by/4.0/",
-    "creditLine": "3D model generated with Tripo AI (tripo3d.ai)",
-    "ownWork": false
+    "file": "models/vehicles/taxi.glb",
+    "title": "Mô hình xe taxi",
+    "author": "laisaochodung",
+    "sourceUrl": "https://github.com/mitiapps/laisaochodung/tree/main/tools/blender",
+    "licence": "Apache-2.0",
+    "licenceUrl": "https://www.apache.org/licenses/LICENSE-2.0",
+    "ownWork": true
   },
   {
-    "file": "models/tripo/suv.glb",
-    "title": "SUV (AI-generated 3D model)",
-    "author": "Generated with Tripo AI (tripo3d.ai)",
-    "sourceUrl": "https://www.tripo3d.ai",
-    "licence": "CC BY 4.0 (Tripo free plan)",
-    "licenceUrl": "https://creativecommons.org/licenses/by/4.0/",
-    "creditLine": "3D model generated with Tripo AI (tripo3d.ai)",
-    "ownWork": false
+    "file": "models/vehicles/hatchback-sports.glb",
+    "title": "Mô hình xe hatchback",
+    "author": "laisaochodung",
+    "sourceUrl": "https://github.com/mitiapps/laisaochodung/tree/main/tools/blender",
+    "licence": "Apache-2.0",
+    "licenceUrl": "https://www.apache.org/licenses/LICENSE-2.0",
+    "ownWork": true
   },
   {
-    "file": "models/tripo/van.glb",
-    "title": "16-seat minibus (AI-generated 3D model)",
-    "author": "Generated with Tripo AI (tripo3d.ai)",
-    "sourceUrl": "https://www.tripo3d.ai",
-    "licence": "CC BY 4.0 (Tripo free plan)",
-    "licenceUrl": "https://creativecommons.org/licenses/by/4.0/",
-    "creditLine": "3D model generated with Tripo AI (tripo3d.ai)",
-    "ownWork": false
+    "file": "models/vehicles/suv.glb",
+    "title": "Mô hình xe SUV 7 chỗ",
+    "author": "laisaochodung",
+    "sourceUrl": "https://github.com/mitiapps/laisaochodung/tree/main/tools/blender",
+    "licence": "Apache-2.0",
+    "licenceUrl": "https://www.apache.org/licenses/LICENSE-2.0",
+    "ownWork": true
   },
   {
-    "file": "models/tripo/truck.glb",
-    "title": "Small box truck (AI-generated 3D model)",
-    "author": "Generated with Tripo AI (tripo3d.ai)",
-    "sourceUrl": "https://www.tripo3d.ai",
-    "licence": "CC BY 4.0 (Tripo free plan)",
-    "licenceUrl": "https://creativecommons.org/licenses/by/4.0/",
-    "creditLine": "3D model generated with Tripo AI (tripo3d.ai)",
-    "ownWork": false
+    "file": "models/vehicles/van.glb",
+    "title": "Mô hình xe khách 16 chỗ",
+    "author": "laisaochodung",
+    "sourceUrl": "https://github.com/mitiapps/laisaochodung/tree/main/tools/blender",
+    "licence": "Apache-2.0",
+    "licenceUrl": "https://www.apache.org/licenses/LICENSE-2.0",
+    "ownWork": true
   },
   {
-    "file": "audio/tutorial-02/start.mp3",
-    "title": "Tutorial 02 voice line: start",
-    "author": "ElevenLabs voice Mai Anh – Vietnamese News Anchor",
-    "sourceUrl": "https://elevenlabs.io",
-    "licence": "ElevenLabs free tier: attribution to ElevenLabs required, non-commercial use only",
-    "licenceUrl": "https://elevenlabs.io/terms-of-use",
-    "creditLine": "Voice generated with ElevenLabs (elevenlabs.io)",
-    "ownWork": false
+    "file": "models/vehicles/truck.glb",
+    "title": "Mô hình xe tải thùng kín",
+    "author": "laisaochodung",
+    "sourceUrl": "https://github.com/mitiapps/laisaochodung/tree/main/tools/blender",
+    "licence": "Apache-2.0",
+    "licenceUrl": "https://www.apache.org/licenses/LICENSE-2.0",
+    "ownWork": true
   },
   {
-    "file": "audio/tutorial-02/red-light.mp3",
-    "title": "Tutorial 02 voice line: red light",
-    "author": "ElevenLabs voice Mai Anh – Vietnamese News Anchor",
-    "sourceUrl": "https://elevenlabs.io",
-    "licence": "ElevenLabs free tier: attribution to ElevenLabs required, non-commercial use only",
-    "licenceUrl": "https://elevenlabs.io/terms-of-use",
-    "creditLine": "Voice generated with ElevenLabs (elevenlabs.io)",
-    "ownWork": false
+    "file": "models/vehicles/delivery.glb",
+    "title": "Mô hình xe tải nhỏ",
+    "author": "laisaochodung",
+    "sourceUrl": "https://github.com/mitiapps/laisaochodung/tree/main/tools/blender",
+    "licence": "Apache-2.0",
+    "licenceUrl": "https://www.apache.org/licenses/LICENSE-2.0",
+    "ownWork": true
   },
   {
-    "file": "audio/tutorial-02/stop-sign.mp3",
-    "title": "Tutorial 02 voice line: stop sign",
-    "author": "ElevenLabs voice Mai Anh – Vietnamese News Anchor",
-    "sourceUrl": "https://elevenlabs.io",
-    "licence": "ElevenLabs free tier: attribution to ElevenLabs required, non-commercial use only",
-    "licenceUrl": "https://elevenlabs.io/terms-of-use",
-    "creditLine": "Voice generated with ElevenLabs (elevenlabs.io)",
-    "ownWork": false
+    "file": "models/vehicles/truck-flat.glb",
+    "title": "Mô hình xe tải thùng lửng",
+    "author": "laisaochodung",
+    "sourceUrl": "https://github.com/mitiapps/laisaochodung/tree/main/tools/blender",
+    "licence": "Apache-2.0",
+    "licenceUrl": "https://www.apache.org/licenses/LICENSE-2.0",
+    "ownWork": true
   },
   {
-    "file": "audio/tutorial-02/finish.mp3",
-    "title": "Tutorial 02 voice line: finish",
-    "author": "ElevenLabs voice Mai Anh – Vietnamese News Anchor",
-    "sourceUrl": "https://elevenlabs.io",
-    "licence": "ElevenLabs free tier: attribution to ElevenLabs required, non-commercial use only",
-    "licenceUrl": "https://elevenlabs.io/terms-of-use",
-    "creditLine": "Voice generated with ElevenLabs (elevenlabs.io)",
-    "ownWork": false
+    "file": "models/vehicles/bus.glb",
+    "title": "Mô hình xe buýt",
+    "author": "laisaochodung",
+    "sourceUrl": "https://github.com/mitiapps/laisaochodung/tree/main/tools/blender",
+    "licence": "Apache-2.0",
+    "licenceUrl": "https://www.apache.org/licenses/LICENSE-2.0",
+    "ownWork": true
+  },
+  {
+    "file": "models/vehicles/debris-bumper.glb",
+    "title": "Mảnh vỡ: cản xe",
+    "author": "laisaochodung",
+    "sourceUrl": "https://github.com/mitiapps/laisaochodung/tree/main/tools/blender",
+    "licence": "Apache-2.0",
+    "licenceUrl": "https://www.apache.org/licenses/LICENSE-2.0",
+    "ownWork": true
+  },
+  {
+    "file": "models/vehicles/debris-door.glb",
+    "title": "Mảnh vỡ: cửa xe",
+    "author": "laisaochodung",
+    "sourceUrl": "https://github.com/mitiapps/laisaochodung/tree/main/tools/blender",
+    "licence": "Apache-2.0",
+    "licenceUrl": "https://www.apache.org/licenses/LICENSE-2.0",
+    "ownWork": true
+  },
+  {
+    "file": "models/vehicles/debris-tire.glb",
+    "title": "Mảnh vỡ: lốp xe",
+    "author": "laisaochodung",
+    "sourceUrl": "https://github.com/mitiapps/laisaochodung/tree/main/tools/blender",
+    "licence": "Apache-2.0",
+    "licenceUrl": "https://www.apache.org/licenses/LICENSE-2.0",
+    "ownWork": true
   }
 ]

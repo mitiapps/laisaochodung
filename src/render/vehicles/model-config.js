@@ -1,7 +1,7 @@
 /**
- * Per-model drawing config. Models are authored the Kenney way: front towards local +Z, left
- * towards local +X, wheels as separate nodes. The view turns that frame to +X forward, so every
- * model (GLB, box or procedural) shares one wheel and lamp code path.
+ * Per-model drawing config. Models are authored in the vehicle frame: front towards local +Z,
+ * left towards local +X, wheels as separate nodes. The view turns that frame to +X forward, so
+ * every model (GLB, box or procedural) shares one wheel and lamp code path.
  */
 
 /**
@@ -14,28 +14,30 @@
  * @property {number} wheelRadiusM Wheel radius of the generated wheels and of NPC wheel spin.
  * @property {number} heightM Body height of the box fallback.
  * @property {number} color Body colour of the box or primitive fallback, and the paint of a
- *   procedural model.
+ *   procedural model or a GLB body.
  * @property {import('./motorbike.js').MotorbikeType} [procedural] Draw this procedural motorbike
- *   (with a rider) instead of a GLB or the primitive scooter.
- * @property {string} [tripo] `TRIPO_MODELS` key of a textured car body (wheels baked in) drawn in
- *   place of `glb`; `glb` stays the fallback when it fails to load.
+ *   (with a rider) instead of a GLB or the primitive scooter; its vehicle model replaces it once
+ *   that loads.
  */
 
-/** Kenney Car Kit wheel node names in car `WheelState` order. */
-export const KENNEY_WHEELS = Object.freeze([
+/** Wheel node names of a four-wheeled vehicle model, in car `WheelState` order. */
+export const CAR_WHEELS = Object.freeze([
   'wheel-front-left',
   'wheel-front-right',
   'wheel-back-left',
   'wheel-back-right',
 ]);
 
+/** Wheel node names of a motorbike model, in motorbike `WheelState` order. */
+export const BIKE_WHEELS = Object.freeze(['wheel-front', 'wheel-back']);
+
 /**
- * A Kenney Car Kit body (CC0). `paint` lists the cells of the kit's colour map (8 columns × 4
- * rows, as `[column, row]` from the top left) that hold the body paint; they were measured as the
- * largest saturated cell of each body mesh. Only those texels take a variant colour.
- * @typedef {object} KenneyBody
+ * A vehicle model of `public/models/vehicles/` (own work, built by `tools/blender/`). `paint`
+ * lists the cells of the vehicle palette (8 columns × 4 rows, as `[column, row]` from the top
+ * left) that hold the body paint; only those texels take a variant colour.
+ * @typedef {object} VehicleBody
  * @property {string} glb GLB path relative to `public/`.
- * @property {readonly (readonly number[])[]} paint Paint cells.
+ * @property {readonly (readonly number[])[]} paint Paint cells (empty: the model keeps its colours).
  */
 
 export {};
