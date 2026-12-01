@@ -8,17 +8,19 @@ side-profile curves (centre-line height, belt line, widths, sill), so the glassh
 the tailgate come out of the same surface. The wheel arches are cut by raising the sill over each
 axle, with a flare of the lower side and a cladding lip on circles concentric with the arch;
 windows, pillars, the pillars' top faces beside the glass and the cladding are bands of that
-surface in their own cells. Lamps, grille, the black lower valance, handles and (in the near
-model) the door shut lines are decals laid onto the shell.
+surface in their own cells. Lamps, grille, the black lower valance, fog lamps, handles and (in
+the near model) the windscreen and the door shut lines are decals laid onto the shell.
 """
 
 import math
 import sys
 from pathlib import Path
 
+import bmesh
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from lib.core import FAR, detail, model_spec, reset_scene, wheel_spec  # noqa: E402
+from lib.core import FAR, V, detail, fill_cell, model_spec, new_bmesh, new_object, reset_scene, wheel_spec  # noqa: E402
 from lib.export import export_model  # noqa: E402
 from lib.shapes import (  # noqa: E402
     box, cylinder, decal, door_mirror, extrude, finish, join, lens, loft, mirror_ring, pair, panel, plate, recentre,
@@ -198,7 +200,10 @@ def flare(z):
 # Points of a half ring, top centre to bottom centre; band k runs from point k to point k + 1.
 P_TOP, P_CROWN, P_RAIL, P_GLASS, P_BELT, P_CREASE, P_DOOR, P_LOWER, P_SILL, P_BOTTOM = range(10)
 B_GLASS = P_TOP                 # windscreen and rear window, between the pillars' top faces (band P_CROWN)
-PILLAR_TOP = 0.09               # width of a pillar's top face beside the windscreen and the rear window
+PILLAR_TOP = 0.18               # width of a pillar's top face beside the windscreen and the rear window
+RAIL_DROP = 0.02                # drop of the pillar tops under the centre line beside the glass
+RIDGE = 0.012                   # height of the pillar tops over the glass edge beside them, eased to nil
+                                # where the glasshouse is shallow, at the screen base and the tailgate lip
 B_WINDOW = P_GLASS              # side windows
 B_SHOULDER = P_BELT             # belt down to the crease
 B_DOOR = P_CREASE               # crease down to the top of the cladding
@@ -206,14 +211,13 @@ B_CLAD = (P_DOOR, P_LOWER)      # black cladding along the sills, round the arch
 B_UNDER = P_SILL                # underside and wheel wells
 
 
-def flush(z):
-    """Share of the roof's edge drop and crown kept at z. Inside the windscreen and the rear window
-    it is nil, so the glass lies flush with its pillars and the side view shows the pillar, not
-    the glass standing above it, as the outline. It comes back over 15 cm of roof and 12 cm of
-    bonnet, and at once on the tailgate, whose lip is the next section below the rear window."""
+def glass_zone(z):
+    """Share of the glass at z: 1 inside the windscreen and the rear window, easing to nil over
+    30 cm of roof and 12 cm of bonnet, and at once on the tailgate, whose lip is the next section
+    below the rear window."""
     def dip(z0, z1, back, front):
         return smoothstep(z0 - back, z0, z) * (1 - smoothstep(z1, z1 + front, z))
-    return 1 - max(dip(ROOF_FRONT, SCREEN, 0.15, 0.12), dip(REAR_GLASS, ROOF_BACK, 0.03, 0.15))
+    return max(dip(ROOF_FRONT, SCREEN, 0.3, 0.12), dip(REAR_GLASS, ROOF_BACK, 0.03, 0.3))
 
 
 def section(z):
@@ -225,11 +229,25 @@ def section(z):
     side = SIDE(z)
     bot = bottom(z)
     green = top - belt  # glasshouse height; small on the hood and tailgate
-    keep = flush(z)
     # Roof, hood and tailgate crown: the middle stands proud of the edges, so the panels read domed.
-    crown = min(0.024, 0.4 * green) * keep
-    rail = (rh, top - min(0.05, 0.7 * green) * keep)
-    glass = (rail[0] + 0.3 * (bh - rail[0]), rail[1] + 0.22 * (belt - rail[1]))
+    edge_drop = min(0.05, 0.7 * green)
+    crown = min(0.024, 0.4 * green)
+    # Over the glass the pillar tops rise to 2 cm under the centre line and stand RIDGE over the
+    # glass edge, and the glass keeps a crown between them, so the glass lies sunk between its
+    # pillars: seen from the side, and from a little above, the near pillar covers the glass edge
+    # and the far one turns its face to the eye. The drop eases back over the roof, so the roof
+    # edge runs on without a step.
+    g = glass_zone(z)
+    drop = edge_drop + g * (min(edge_drop, RAIL_DROP) - edge_drop)
+    rail = (rh, top - drop)
+    # Over the glass the crown point moves out to PILLAR_TOP inside the rail, the strip between
+    # them being the pillar's top face, so seen from above the glass sits inside a body-coloured
+    # frame.
+    crown_point = (0.55 * rh + g * (0.45 * rh - PILLAR_TOP), top - (1 - g) * 0.4 * crown - g * (drop + RIDGE * smoothstep(0.02, 0.12, green)))
+    # The side-window top keeps the roof edge's line, so the A and D pillars show a face of their
+    # own above the side glass.
+    roof_edge = top - edge_drop
+    glass = (rh + 0.3 * (bh - rh), roof_edge + 0.22 * (belt - roof_edge))
     crease = belt - min(CREASE_DROP, 0.3 * (belt - bot))
     edge = (bh, belt)
     # Ahead of the windscreen the belt is the bonnet's side edge: the turn from the bonnet onto
@@ -258,10 +276,7 @@ def section(z):
     lip = min(over_arch(z, sill + 0.07 * plain, ARCH + 0.012), bot + 0.5 * (door - bot))
     return [
         (0.0, top),
-        # Over the glass the near model moves the crown point out to 9 cm inside the rail: the strip
-        # between them is the pillar's top face, flush with the glass, so seen from above the glass
-        # sits inside a body-coloured frame. The far model keeps that band glass.
-        (0.55 * rh + (0 if FAR else 1 - keep) * (0.45 * rh - PILLAR_TOP), top - crown * 0.4),
+        crown_point,
         rail,
         glass,
         edge,
@@ -298,15 +313,20 @@ def body_cell(i, j):
         return 'trim-black'                      # underside, wheel wells and cladding
     if (z0, z1) in DOOR_GAPS and B_SHOULDER <= b <= B_DOOR:
         return 'dark-grey'                       # door shut lines
-    if ROOF_FRONT < zm < SCREEN:                 # windscreen and front side glass
-        return 'glass' if b in (B_GLASS, B_WINDOW) or FAR and b == P_CROWN else PAINT
+    if ROOF_FRONT < zm < SCREEN:                 # windscreen, front side glass, mirror sail
+        if b == B_WINDOW:
+            # The side glass ends at the mirror; the pillar foot ahead of it is a body-coloured
+            # sail, so the glass has no sliver running into the bonnet's edge.
+            return 'glass' if zm < FRONT_DOOR[1] else PAINT
+        # The near model lays the windscreen on as a decal with a rounded outline.
+        return 'glass' if FAR and b == B_GLASS else PAINT
     if QUARTER < zm < ROOF_FRONT:                # roof, three side windows, B and C pillars
         if b == B_WINDOW:
             pillar = B_PILLAR[0] < zm < B_PILLAR[1] or C_PILLAR[0] < zm < C_PILLAR[1]
             return 'trim-black' if pillar else 'glass'
         return PAINT
     if REAR_GLASS < zm < ROOF_BACK:              # rear window, D pillar
-        return 'glass' if b == B_GLASS or FAR and b == P_CROWN else PAINT
+        return 'glass' if b == B_GLASS else PAINT
     return PAINT
 
 
@@ -375,7 +395,8 @@ def smooth_head_column(t):
     """Near-model lens column at t, from the grille end (0) to the fender end (1): a short flat run
     across the nose, then even steps round the corner. Every column is cast level, so its points
     land at the heights given, and the heights come from one outline (a level top, a bottom edge
-    that dips in a curve and rises to round ends), so the edges run smooth."""
+    that dips in a curve and rises to round ends, the inner one on a quarter ellipse beside the
+    grille, and the fender one rounded the same way), so the edges run smooth."""
     # Cast from a point close inside the corner, so the columns spread evenly round it and no
     # chord between two of them cuts under the rounded surface.
     centre = (0.6, 2.08)
@@ -389,33 +410,71 @@ def smooth_head_column(t):
     bulge = math.sin(math.pi * (0.1 + 0.85 * t))
     top = 0.808 + 0.008 * bulge
     foot = 0.748 - 0.056 * bulge
+    end = 0.3 + 0.7 * math.sqrt(1 - (1 - min(1.0, t / 0.2)) ** 2)
+    end *= 0.3 + 0.7 * math.sqrt(1 - (max(0.0, t - 0.8) / 0.2) ** 2)
+    foot = top - (top - foot) * end
     return place([foot + (top - foot) * k / 4 for k in range(5)])
 
 
 # Near: thirteen columns on one smooth outline; far: two flat columns and seven round the corner,
 # two of them on the corners of its coarse nose.
 head_cols = detail(lambda: [smooth_head_column(k / 12) for k in range(13)]) or [
-    column(0.42, 2.3, (0, 0.2, 1), head_heights((0.738, 0.772, 0.806))),
-    column(0.52, 2.3, (0, 0.2, 1), head_heights((0.71, 0.762, 0.814))),
+    column(0.42, 2.3, (0, 0.2, 1), head_heights((0.776, 0.791, 0.806))),
+    column(0.52, 2.3, (0, 0.2, 1), head_heights((0.72, 0.767, 0.814))),
 ] + [head_column(a, head_heights(ys)) for a, ys in [
     (20, (0.70, 0.756, 0.816)), (35, (0.69, 0.751, 0.817)), (46, (0.688, 0.75, 0.817)),
     (53, (0.688, 0.75, 0.816)), (62, (0.69, 0.751, 0.815)), (72, (0.70, 0.756, 0.813)),
     (82, (0.725, 0.766, 0.808))]]
 LENS_ROWS = len(head_cols[0]) - 1
-# Projector at the grille end, amber indicator at the fender end of the lower rows.
+# Amber indicator: in the near model the lens's rounded fender end, so its outline is the lens's
+# own; in the far model the fender end of the lower rows. The rest of the lens is one colour.
 INDICATOR_COLS = detail(lambda: (len(head_cols) - 3, len(head_cols) - 2)) or (len(head_cols) - 2,)
-HEAD_CELLS = {**{(r, 0): 'glass-light' for r in range(LENS_ROWS)},
-              **{(r, c): 'indicator' for r in range(LENS_ROWS // 2) for c in INDICATOR_COLS}}
+INDICATOR_ROWS = detail(lambda: LENS_ROWS) or LENS_ROWS // 2
+HEAD_CELLS = {(r, c): 'indicator' for r in range(INDICATOR_ROWS) for c in INDICATOR_COLS}
 # The far shell is coarse, so its lenses stand further proud to stay clear of it; the headlamps
 # only a little, as they set the front of the model, which both levels share.
 LENS_OFFSET = detail(lambda: 0.008) or 0.018
+# The near headlamp's rim is in the lens colour, so no dark edge shows where the lens meets the
+# rolled bonnet edge.
 headlamp = pair(decal('headlamp', shell, rows_of(head_cols), lambda r, c: HEAD_CELLS.get((r, c), 'headlamp'),
-                      offset=detail(lambda: 0.008) or 0.009))
+                      offset=detail(lambda: 0.008) or 0.009, skirt=detail(lambda: 'headlamp') or 'trim-black'))
 # Tall upright grille between the lamps with three bright bars, fog lamps and a skid plate.
 grille = decal('grille', shell, rows_of([
     column(x, 2.3, (0, 0.15, 1), (0.6, 0.63, 0.65, 0.68, 0.70, 0.73, 0.75, 0.80)) for x in (-0.42, 0.0, 0.42)
 ]), lambda r, c: 'chrome' if r in (1, 3, 5) else 'trim-black', skirt=None)
-fog_lamps = pair(lens('fog-lamp', (0.66, 0.52, 2.242), (0.13, 0.06), 'lamp-clear', depth=0.03, bevel=0.0))
+NOSE_TURN = 0.6               # x where the nose face starts to turn round its corner
+
+
+def nose_cast(x, y):
+    """Decal point at (x, y) on the nose face: cast straight on across the face, and past the
+    start of the corner tilted out with it, each ray through (x, y) on the face's plane, so the
+    points keep their spacing and meet the rounded corner square on."""
+    a = math.radians(50) * max(0.0, x - NOSE_TURN) / 0.2
+    return ((x, y, NOSE), (math.sin(a), 0, math.cos(a)))
+
+
+def rounded_grid(columns, rows, point, round_=1.0):
+    """Decal grid on a rounded outline: the square of (s, u) in [-1, 1] at the given columns and
+    rows, mapped part way (`round_`, 1 for a full ellipse) onto a disc, so the corners of the
+    outline round off and no edge of it ends square. `point(s, u)` places a mapped point."""
+    grid = []
+    for u in rows:
+        grid.append([point(s * (1 - round_ + round_ * math.sqrt(1 - u * u / 2)),
+                           u * (1 - round_ + round_ * math.sqrt(1 - s * s / 2))) for s in columns])
+    return grid
+
+
+def fog_lamp():
+    """Fog lamp low on the bumper corner: an oval lens laid flush on the rounded nose."""
+    centre, (w, h) = (0.66, 0.52), (0.13, 0.06)
+    return decal('fog-lamp', shell, rounded_grid((-1, -0.6, 0, 0.6, 1), (-1, -0.45, 0.45, 1),
+                                                 lambda s, u: nose_cast(centre[0] + s * w / 2, centre[1] + u * h / 2)),
+                 'lamp-clear', offset=0.007, skirt=None)
+
+
+# The near model lays the fog lamps on as oval lenses; the far one keeps flat blocks.
+fog_lamps = pair(detail(fog_lamp) or lens('fog-lamp', (0.66, 0.52, 2.242), (0.13, 0.06), 'lamp-clear', depth=0.03,
+                                          bevel=0.0))
 
 
 def valance():
@@ -537,7 +596,54 @@ handles = pair(join('handles', [
           'chrome', offset=0.006, skirt=None)
     for z in (0.28, -0.72)
 ]))
-mirrors = door_mirror('mirror', (0.84, 1.13, 0.88), size=(0.16, 0.12, 0.09), stalk=False)
+MIRROR_AT, MIRROR_SIZE = (0.84, 1.13, 0.88), (0.16, 0.12, 0.09)
+
+
+def skin(name, rings, cell, caps):
+    """Closed surface through rings of vehicle-frame points (closed loops of one count), joined
+    in order, with the first and last rings capped in the two cells of `caps`. `cell` is one
+    name or a function `cell(ring, point)` of the quad after that ring and point."""
+    bm = new_bmesh()
+    verts = [[bm.verts.new(V(*p)) for p in ring] for ring in rings]
+    n = len(rings[0])
+    for r, (a, b) in enumerate(zip(verts, verts[1:])):
+        for i in range(n):
+            j = (i + 1) % n
+            fill_cell(bm, [bm.faces.new((a[i], a[j], b[j], b[i]))], cell(r, i) if callable(cell) else cell)
+    fill_cell(bm, [bm.faces.new(verts[0])], caps[0])
+    fill_cell(bm, [bm.faces.new(verts[-1])], caps[1])
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    return new_object(name, bm)
+
+
+def mirror_pod(at, size):
+    """Door mirror of the near model: a rounded housing (a squared-off oval seen from behind,
+    ten points round) that swells from its glass at the back and closes round to the front.
+    Its inner side stays on one line sunk in the pillar foot, so it grows out of the door; its
+    outer edge is where the far model's mirror ends, as mirrors set the declared width."""
+    x, y, z = at
+    sx, sy, sz = size
+    inner = x - sx / 2
+
+    def ring(dz, scale):
+        pts = []
+        for k in range(10):
+            a = 2 * math.pi * k / 10
+            c, s = math.cos(a), math.sin(a)
+            px = sx / 2 * math.copysign(abs(c) ** 0.8, c)
+            py = sy / 2 * math.copysign(abs(s) ** 0.8, s)
+            pts.append((inner + (x + px - inner) * scale, y + py * (0.4 + 0.6 * scale), z - sz / 2 + dz * sz))
+        return pts
+
+    rings = [ring(dz, k) for dz, k in ((0.0, 1.0), (0.3, 1.0), (0.68, 0.88), (1.0, 0.5))]
+    return pair(skin('mirror', rings, 'trim-black', ('glass-light', 'trim-black')))
+
+
+# The near model's mirrors are rounded pods; the far one keeps the light chamfered housing.
+mirrors = detail(lambda: mirror_pod(MIRROR_AT, MIRROR_SIZE)) or door_mirror('mirror', MIRROR_AT, size=MIRROR_SIZE,
+                                                                           stalk=False)
+# The window seals end inside the mirror's housing, so no seal end shows under it.
+SEAL_END = MIRROR_AT[2] - 0.02
 
 
 def well(z):
@@ -559,15 +665,16 @@ wells = [pair(well(z)) for z in (FRONT_AXLE, REAR_AXLE)]
 
 
 def belt_strip():
-    """Bright window seal along the belt line, from the A pillar foot to the D pillar."""
-    zs = [QUARTER + 0.06 + k * (SCREEN - 0.06 - QUARTER - 0.06) / 8 for k in range(9)]
+    """Bright window seal along the belt line, from inside the mirror to the D pillar."""
+    zs = [QUARTER + 0.06 + k * (SEAL_END - QUARTER - 0.06) / 5 for k in range(6)]
     rows = [[((1.2, BELT(z) - d, z), (1, 0, 0)) for z in zs] for d in (0.004, 0.022)]
     return pair(decal('belt-strip', shell, rows, 'chrome', offset=0.006))
 
 
 def window_top():
-    """Dark seal along the top of the side windows."""
-    zs = [QUARTER + 0.08 + k * (SCREEN - 0.08 - QUARTER - 0.08) / 9 for k in range(10)]
+    """Dark seal along the top of the side windows: columns along the flat roof, at the top of
+    the A pillar, where the line turns down, and down the pillar."""
+    zs = [QUARTER + 0.08, -0.5, ROOF_FRONT - 0.1, ROOF_FRONT, (ROOF_FRONT + SEAL_END) / 2, SEAL_END]
     rows = [[((1.2, section(z)[P_GLASS][1] + d, z), (1, 0, 0)) for z in zs] for d in (0.012, -0.012)]
     return pair(decal('window-top', shell, rows, 'trim-black', offset=0.006))
 
@@ -575,8 +682,8 @@ def window_top():
 def exhaust():
     """Exhaust tip under the left end of the rear bumper."""
     return join('exhaust', [
-        cylinder('exhaust-pipe', (0.5, 0.31, -1.98), (0.5, 0.31, -2.15), 0.034, 'chrome', segments=14),
-        cylinder('exhaust-bore', (0.5, 0.31, -2.13), (0.5, 0.31, -2.155), 0.024, 'trim-black', segments=14),
+        cylinder('exhaust-pipe', (0.5, 0.31, -1.98), (0.5, 0.31, -2.15), 0.034, 'chrome', segments=8),
+        cylinder('exhaust-bore', (0.5, 0.31, -2.13), (0.5, 0.31, -2.155), 0.024, 'trim-black', segments=8),
     ])
 
 
@@ -587,6 +694,35 @@ def tailgate_spoiler():
     return extrude('gate-spoiler', [(ROOF_BACK + 0.06, y - 0.06), (ROOF_BACK + 0.04, y + 0.008),
                                     (ROOF_BACK - 0.09, y - 0.005), (ROOF_BACK - 0.08, y - 0.06)],
                    1.1, 'trim-black', bevel=0.01)
+
+
+def surface_y(x, z):
+    """Height of the authored section at z, x out from the centre line, on the top of the body."""
+    ring = section(z)[:P_BELT + 1]
+    x = abs(x)
+    for (x0, y0), (x1, y1) in zip(ring, ring[1:]):
+        if x <= x1:
+            return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+    return ring[-1][1]
+
+
+def windscreen():
+    """Windscreen of the near model, laid on the painted shell between the pillars' top faces:
+    its outline has round corners and bows at the header and the base, so its ends follow the
+    roof and the bonnet instead of ending square, and a body-coloured frame shows all round it,
+    the A pillars beside it, the roof edge over it and a cowl under it."""
+    z0, z1 = ROOF_FRONT + 0.005, SCREEN - 0.045
+
+    def point(s, u):
+        z = (z0 + z1) / 2 + u * (z1 - z0) / 2
+        x = s * section(z)[P_CROWN][0]
+        slope = (TOP(z + 0.01) - TOP(z - 0.01)) / 0.02
+        return ((x, surface_y(x, z), z), (0, 1, -slope))
+
+    # Rows close together down the screen, which bows between the roof and the cowl, so no chord
+    # dips under the shell.
+    grid = rounded_grid((-1, -0.88, -0.55, 0, 0.55, 0.88, 1), (-1, -0.86, -0.5, -0.17, 0.17, 0.5, 0.86, 1), point, 0.45)
+    return decal('windscreen', shell, grid, 'glass', offset=0.005, skirt=None)
 
 
 def shut_line(z):
@@ -610,7 +746,7 @@ def bumper_split(z, top, bottom):
 
 extras = [*detail([pair(shut_line(round((z0 + z1) / 2, 4))) for z0, z1 in DOOR_GAPS]),
           *detail([pair(bumper_split(1.95, 0.86, 0.52)), pair(bumper_split(-1.92, 1.0, 0.54))]),
-          detail(belt_strip), detail(window_top), detail(exhaust), detail(tailgate_spoiler)]
+          detail(belt_strip), detail(window_top), detail(exhaust), detail(tailgate_spoiler), detail(windscreen)]
 
 body = finish(join('body', [shell, headlamp, grille, detail(valance), fog_lamps, front_skid, front_plate, tail,
                             rear_plate, rear_bumper, rear_skid, rails, handles, mirrors, *wells, *extras]))

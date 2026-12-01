@@ -5,19 +5,22 @@ Every painted panel is a loft of rounded cross sections: the rear body over the 
 two-level seat cushion with its domed top and rolled sides, the front apron with its back edge
 rolled in towards the leg shield, the handlebar cowl and the floorboard with its rolled edges. Each
 section is a rounded box or a superellipse from a few numbers (top, bottom, half width, corner
-radii), so the near model resamples the same cage into a smooth surface and the far model keeps
-the cage. The rear body's sections are round from top to underside, and its side covers sweep
-down into the floorboard in a concave curve; the floorboard sweeps up into the leg shield in a
-fillet, has a rounded lower edge and ends in a short dome. The apron's lower edge rounds from its
-back rim into a short flat bottom and turns up round the front wheel in a fillet, so its side
-outline has no corner. The leg shield is a shallow dish inside the apron's back rim, carrying a
-storage pocket with rounded corners and a rolled rim. Round parts (headlamp, mirror heads,
-muffler) are surfaces of revolution, the front fender a crowned strip with rolled edges swept
-round the tyre, thinning at its leading end into a rolled lip, and the drive case a domed loft
-beside the rear wheel. Tubes and stalks shade round, and the curved shells take plain smooth
-normals while small flat parts keep face-weighted ones (`finish_body`). The near wheels shade
-smooth across the tyre. The rider's `seat` and the passenger's `pillion` anchors sit on the
-authored seat profile, so both detail levels put them at the same height.
+radii), so the near model resamples the same cage into a smooth surface and the far model keeps the
+cage. The rear body's sections are round from top to underside, and its side covers sweep down into
+the floorboard in a concave curve that sinks under the floor's top; the floorboard sweeps up into
+the leg shield in a fillet, has a rounded lower edge and narrows at its back end into a rounded
+tip. The apron's lower edge rounds from its back rim into a short flat bottom and turns up round
+the front wheel in a fillet, so its side outline has no corner. The leg shield is a dish inside the
+apron's back rim, steep near the rim and shallow in the middle, carrying a storage pocket with
+rounded corners and a rolled rim. Round parts (headlamp, mirror heads, muffler) are surfaces of
+revolution, the front fender a crowned strip with rolled edges swept round the tyre, thinning at
+its leading end into a rolled lip, and the drive case a domed shell of rounded sections beside the
+rear wheel, closing in a point at its back, whose front eases into a sleeve round the floorboard.
+Tubes, stalks and the curved shells shade round across every edge that turns by less than 65
+degrees (`soft`); the curved shells take plain smooth normals while small flat parts keep
+face-weighted ones (`finish_body`). The near wheels shade smooth across the tyre. The rider's
+`seat` and the passenger's `pillion` anchors sit on the authored seat profile, so both detail
+levels put them at the same height.
 """
 
 import math
@@ -59,11 +62,19 @@ def segs(near, far):
     return near if NEAR else far
 
 
+def _corner_scale(n, k):
+    """Radius scale of point k of a quarter corner cut into n faces. On the arc, a corner of two
+    faces turns by 22.5, 45 and 22.5 degrees; pulling its middle point in to 0.634 of the radius
+    along each side makes the turns 30 degrees each."""
+    return 0.634 * math.sqrt(2) if n == 2 and k == 1 else 1.0
+
+
 def rounded_half(top, bot, w, rt, rb, crown=0.0, n_top=6, n_bot=1):
     """Left half of a rounded-box cross section, top centre to bottom centre: a crowned top, a top
     corner of radius `rt` cut into `n_top` faces, a straight side and a bottom corner of radius
     `rb` cut into `n_bot` faces. The far model cuts the top corner once and leaves the bottom
-    corner square."""
+    corner square. A corner of two faces has its middle point pulled in (`_corner_scale`), so it
+    turns by 30 degrees at each of its three edges and stays under the sharp-edge angle."""
     n_top = segs(n_top, 1)
     h = top - bot
     rt = min(rt, 0.9 * w, 0.6 * h)
@@ -72,27 +83,31 @@ def rounded_half(top, bot, w, rt, rb, crown=0.0, n_top=6, n_bot=1):
     pts = [(0.0, top + crown)]
     for k in range(n_top + 1):
         a = 0.5 * math.pi * k / n_top
-        pts.append((cxt + rt * math.sin(a), cyt + rt * math.cos(a)))
+        f = _corner_scale(n_top, k)
+        pts.append((cxt + f * rt * math.sin(a), cyt + f * rt * math.cos(a)))
     if FAR:
         return pts + [(w, bot), (0.0, bot)]
     cxb, cyb = w - rb, bot + rb
     for k in range(n_bot + 1):
         a = 0.5 * math.pi * k / n_bot
-        pts.append((cxb + rb * math.cos(a), cyb - rb * math.sin(a)))
+        f = _corner_scale(n_bot, k)
+        pts.append((cxb + f * rb * math.cos(a), cyb - f * rb * math.sin(a)))
     return pts + [(0.0, bot)]
 
 
 def cushion_half(top, base, w, n=4):
     """Left half of a seat cushion section, top centre to bottom centre: a domed top that rolls
     over into a full side (a superellipse quarter from the top centre down to the widest point,
-    a third of the way up), then tucks in to the base. The far model cuts the roll twice."""
-    n = segs(n, 2)
+    a third of the way up), then tucks in to the base. The near model spaces the points of the
+    roll evenly along it, so the rim turns by the same small angle at every edge; the far model
+    cuts the roll twice."""
     mid = base + 0.33 * (top - base)
-    pts = []
-    for k in range(n + 1):
-        a = 0.5 * math.pi * k / n
-        pts.append((w * math.sin(a) ** 0.62, mid + (top - mid) * math.cos(a) ** 0.75))
-    return pts + [(0.93 * w, base), (0.0, base)]
+    if FAR:
+        pts = [(w * math.sin(a) ** 0.62, mid + (top - mid) * math.cos(a) ** 0.75)
+               for a in (0.5 * math.pi * k / 2 for k in range(3))]
+        return pts + [(0.93 * w, base), (0.0, base)]
+    roll = even_half(top, 2 * mid - top, w, 2 * n, p_top=2.6, p_bot=2.6, mid=0.5)[:n + 1]
+    return roll + [(0.93 * w, base), (0.0, base)]
 
 
 def even_half(top, bot, w, n, p_top=3.2, p_bot=2.4, mid=0.45, crown=0.0):
@@ -152,7 +167,7 @@ SOFT_ATTR = 'soft'
 
 def soft(obj):
     """Marks a part to shade round after `finish` (see `soften`): a thin tube, stalk or grip round
-    its girth whatever the count of its faces, a bevelled block round its edges. Returns it."""
+    its girth whatever the count of its faces, a curved shell across its rows. Returns it."""
     attr = obj.data.attributes.new(SOFT_ATTR, 'BOOLEAN', 'FACE')
     for item in attr.data:
         item.value = True
@@ -291,25 +306,27 @@ def revolve(name, centre, axis, profile, cells, segments, scale=(1.0, 1.0), cap_
 
 
 # Rear body over the engine and the rear wheel, back to front: (z, top, bottom, half width). The
-# sections are round all the way from the crowned top to the dark underside. The side covers
-# sweep down under the seat in a concave curve that runs tangent into the floorboard tunnel,
-# whose front rounds off into the floor as a dome.
+# sections are round all the way from the crowned top to the underside, painted all over, so no
+# colour edge draws a band along the side covers. The side covers sweep down under the seat in a
+# concave curve that flattens out along the floorboard tunnel. From the seat forward the underside
+# sits inside the floorboard, and the front end narrows into a low tip that sinks under the floor's
+# top, so the cover meets the floor along a clean line with no front face, corner or gap.
 REAR = [(-0.935, 0.69, 0.61, 0.06), (-0.91, 0.722, 0.57, 0.125), (-0.80, 0.735, 0.55, 0.17),
-        (-0.55, 0.725, 0.548, 0.19), (-0.32, 0.714, 0.44, 0.182), (-0.16, 0.694, 0.352, 0.163),
-        (-0.01, 0.635, 0.316, 0.14), (0.04, 0.56, 0.312, 0.112), (0.07, 0.46, 0.312, 0.086),
-        (0.088, 0.38, 0.312, 0.055)]
-# The long spans under the seat are cut once more, so the side covers turn evenly into the underside.
-rear = shell('rear-body', REAR, lambda z, t, b, w: even_half(t, b, w, segs(7, 4), mid=0.34, crown=0.004),
-             [1, 1, 2, 2, 1, 1, 1, 1, 1], far_skip=(1, 7, 9))
-# The underside is dark.
-paint_by(rear, lambda c, n: 'trim-black' if n[1] < -0.8 else None)
+        (-0.55, 0.725, 0.548, 0.19), (-0.32, 0.714, 0.44, 0.182), (-0.16, 0.694, 0.345, 0.163),
+        (-0.01, 0.635, 0.305, 0.14), (0.04, 0.56, 0.295, 0.112), (0.07, 0.46, 0.288, 0.086),
+        (0.088, 0.40, 0.285, 0.058), (0.12, 0.338, 0.285, 0.034), (0.16, 0.303, 0.285, 0.01)]
+# The span where the side covers sweep down is cut once more, so they turn evenly into the underside.
+rear = soft(shell('rear-body', REAR, lambda z, t, b, w: even_half(t, b, w, segs(7, 4), mid=0.34, crown=0.004),
+                  [1, 1, 1, 1, 2, 1, 1, 1, 1, 1, 1], far_skip=(1, 7, 9, 10), cap_front=False))
 
 # Seat: the rider's part, a step, then the passenger's part: (z, top, base, half width), with a
 # low row at each end so the cushion domes over its ends. The anchors are measured on this table.
 SEAT = [(-0.895, 0.77, 0.70, 0.065), (-0.88, 0.80, 0.70, 0.10), (-0.84, 0.825, 0.70, 0.135),
         (-0.58, 0.83, 0.70, 0.15), (-0.47, 0.805, 0.69, 0.15), (-0.18, 0.79, 0.68, 0.145),
-        (-0.07, 0.765, 0.665, 0.11), (-0.052, 0.735, 0.665, 0.07)]
-seat = shell('seat', SEAT, lambda z, t, b, w: cushion_half(t, b, w, n=3), 1, 'seat-black', far_skip=(0, 1, 7))
+        (-0.07, 0.765, 0.665, 0.11), (-0.052, 0.735, 0.665, 0.07), (-0.043, 0.708, 0.665, 0.035)]
+# The last row closes the front of the cushion in a small round nose instead of a flat end.
+seat = soft(shell('seat', SEAT, lambda z, t, b, w: cushion_half(t, b, w, n=4), 1, 'seat-black',
+                  far_skip=(0, 1, 7, 8)))
 
 # Front apron and leg shield, back (the inner shield) to the nose: (z, top, bottom, half width, top
 # corner radius). The first rows roll the apron's back edge in towards the leg shield; below, the
@@ -326,7 +343,7 @@ APRON_FAR_SKIP = (0, 1, 3, 4, 5, 7, 11)
 
 
 def apron_half(z, t, b, w, rt):
-    return rounded_half(t, b, w, rt, 0.05, crown=0.006, n_top=4, n_bot=3)
+    return rounded_half(t, b, w, rt, 0.05, crown=0.006, n_top=4, n_bot=2)
 
 
 apron = shell('apron', APRON, apron_half, 1, far_skip=APRON_FAR_SKIP, cap_back=False)
@@ -335,8 +352,9 @@ apron = shell('apron', APRON, apron_half, 1, far_skip=APRON_FAR_SKIP, cap_back=F
 # shield. It is mid-grey.
 SHIELD_ROW = next(row for i, row in enumerate(APRON) if NEAR or i not in APRON_FAR_SKIP)
 SHIELD_Z, SHIELD_DEPTH, SHIELD_Y = SHIELD_ROW[0], 0.065, 0.62
-# (fraction of the way out from the centre to the rim, depth as a fraction of SHIELD_DEPTH)
-SHIELD_RINGS = [(1.0, 0.0)]
+# Rings of the dish from the rim in: (fraction of the way out from the centre to the rim, depth as
+# a fraction of SHIELD_DEPTH). The depth rises fast near the rim and levels off towards the centre.
+SHIELD_RINGS = [(1.0, 0.0), (0.74, 0.62)] if NEAR else [(1.0, 0.0), (0.55, 0.78)]
 
 
 def shield_dish():
@@ -384,14 +402,15 @@ def rounded_rect(cx, cy, hw, hh, r, n=2):
 
 
 def pocket_lid():
-    """Storage pocket on the left of the leg shield: a low lid with well rounded corners that
-    follows the curve of the dish, its rim rolling down into the dish, and its dark opening under
-    the top edge."""
+    """Storage pocket on the left of the leg shield: a low lid that follows the curve of the dish,
+    its rim rolling down into the dish, and its dark opening under the top edge. Each corner is a
+    quarter circle cut into three faces, so the outline turns by 30 degrees at a time and reads
+    round rather than chamfered."""
     cx, cy, hw, hh, r = 0.085, 0.79, 0.065, 0.06, 0.026
     bm = new_bmesh()
     # (inset, height off the dish towards the rider)
     loops = [[bm.verts.new(V(x, y, shield_z(x, y) - lift)) for x, y in rounded_rect(cx, cy, hw - inset, hh - inset,
-                                                                                     r - inset, n=1)]
+                                                                                     r - inset, n=3)]
              for inset, lift in ((0.016, 0.009), (0.0, -0.004))]
     centre = bm.verts.new(V(cx, cy, shield_z(cx, cy) - 0.009))
     n = len(loops[0])
@@ -415,32 +434,47 @@ pocket = detail(pocket_lid)
 BAR_Y = 1.0
 COWL = [(0.33, 1.035, 0.965, 0.11), (0.37, 1.085, 0.958, 0.17), (0.45, 1.10, 0.955, 0.18), (0.53, 1.095, 0.96, 0.16),
         (0.585, 1.06, 0.97, 0.10), (0.60, 1.035, 0.975, 0.05)]
-cowl = shell('cowl', COWL, lambda z, t, b, w: rounded_half(t, b, w, 0.045, 0.02, crown=0.004, n_top=3),
+cowl = shell('cowl', COWL, lambda z, t, b, w: rounded_half(t, b, w, 0.045, 0.02, crown=0.004, n_top=2),
              1, far_skip=(1, 4))
 paint_by(cowl, lambda c, n: 'trim-black' if n[1] < -0.5 else ('glass-light' if n[1] > 0.55 and n[2] < -0.2
                                                                 and c[2] < 0.42 else None))
 
 # Floorboard: a flat deck with rolled edges and a rounded lower edge, sweeping up in a fillet into
 # the leg shield, its underside rising into the leg shield so its open front end stays inside the
-# apron; its back end rounds off in a short dome under the rear body. A black frame with a dark mat
-# on top: (z, top, bottom, half width).
-FLOOR = [(-0.235, 0.342, 0.202, 0.10), (-0.20, 0.355, 0.18, 0.15), (0.08, 0.31, 0.18, 0.15),
-         (0.20, 0.312, 0.19, 0.15), (0.25, 0.33, 0.205, 0.15), (0.285, 0.385, 0.235, 0.15), (0.33, 0.47, 0.29, 0.15)]
-floor = shell('floor', FLOOR, lambda z, t, b, w: rounded_half(t, b, w, 0.045, 0.035, n_top=3, n_bot=3), 1,
-              'trim-black', far_skip=(0, 4), cap_front=False)
+# apron; its back end narrows over two rows into a rounded tip under the rear body, behind the drive
+# case on the left. A black frame with a dark mat on top: (z, top, bottom, half width).
+FLOOR = [(-0.285, 0.33, 0.232, 0.055), (-0.255, 0.348, 0.196, 0.12), (-0.20, 0.355, 0.18, 0.15),
+         (0.08, 0.31, 0.18, 0.15), (0.20, 0.312, 0.19, 0.15), (0.25, 0.33, 0.205, 0.15),
+         (0.285, 0.385, 0.235, 0.15), (0.33, 0.47, 0.29, 0.15)]
+
+
+def floor_half(z, t, b, w):
+    return rounded_half(t, b, w, 0.045, 0.035, n_top=2, n_bot=1)
+
+
+def floor_row(z):
+    """FLOOR row at z, between two authored rows that both models keep and loft straight."""
+    for (z0, *a), (z1, *b) in zip(FLOOR, FLOOR[1:]):
+        if z0 <= z <= z1:
+            f = (z - z0) / (z1 - z0)
+            return (z, *(p + f * (q - p) for p, q in zip(a, b)))
+    raise ValueError(f'no floor at z = {z}')
+
+
+floor = soft(shell('floor', FLOOR, floor_half, 1, 'trim-black', far_skip=(0, 5), cap_front=False))
 paint_by(floor, lambda c, n: 'dark-grey' if n[1] > 0.8 else None)
 
 # Front fork.
 fork = [
     soft(cylinder(f'fork-{s}', (s * 0.07, R, FRONT_AXLE), (s * 0.06, 0.66, 0.50), 0.02, 'chrome',
-                  segments=segs(10, 6), caps=False))
+                  segments=segs(8, 6), caps=False))
     for s in (1, -1)
 ]
 
 
 def fender():
     """Front fender following the tyre: a crowned strip whose edges roll under towards the tyre,
-    swept round the axle in steps of about 20 degrees. In the near model the leading end thins
+    swept round the axle in steps of about 25 degrees. In the near model the leading end thins
     and narrows over three rings into a rolled lip, and the trailing end, inside the apron,
     tapers to a point; the lip stays behind the front of the tyre."""
     if NEAR:
@@ -457,7 +491,7 @@ def fender():
         return paint_under(skin('fender', [ring(a0 + k * sweep / 4, 1.0) for k in range(5)], PAINT))
     # (angle, scale of the section): the leading lip, then the sweep, then the trailing point.
     lip = [(a0 - 0.035, 0.22), (a0 - 0.012, 0.55), (a0 + 0.03, 0.84)]
-    main = [(a0 + 0.1 + k * (sweep - 0.1) / 5, 1.0) for k in range(6)]
+    main = [(a0 + 0.1 + k * (sweep - 0.1) / 4, 1.0) for k in range(5)]
     rings = [ring(a, f) for a, f in lip + main[:-1] + [(a0 + sweep, 0.6)]]
     tip = R + 0.045
     rings.append([(0.0, R + tip * math.sin(a0 + sweep + 0.04), FRONT_AXLE + tip * math.cos(a0 + sweep + 0.04))])
@@ -482,7 +516,7 @@ grips = pair(soft(cylinder('grip', (0.17, BAR_Y, 0.40), (0.33, BAR_Y, 0.40), 0.0
 def mirror_head():
     """Oval mirror head: a domed back, a rim and the glass towards the rider."""
     return revolve('mirror-head', (0.305, 1.13, 0.375), (0, 0, 1),
-                   [(-0.007, 0), (-0.01, 0.046), (0.026, 0)], ['glass-light', 'trim-black'], segs(14, 6),
+                   [(-0.007, 0), (-0.01, 0.046), (0.026, 0)], ['glass-light', 'trim-black'], segs(8, 6),
                    scale=(1.2, 0.85))
 
 
@@ -497,7 +531,7 @@ mirrors = join('mirrors', [
 HEAD_AXIS = (0, 0.3, 1)
 headlamp = revolve('headlamp', (0, 0.762, 0.715), HEAD_AXIS,
                    [(0.0, 0.062), (0.046, 0.053), (0.068, 0)],
-                   ['chrome', 'headlamp'], segs(14, 8), cap_start=False)
+                   ['chrome', 'headlamp'], segs(12, 8), cap_start=False)
 # Front indicators laid onto the apron's upper corners.
 indicator = pair(decal('indicator-front', apron, [
     [((0.12, y, 0.66), (0.85, 0.15, 0.8)), ((0.16, y, 0.61), (0.85, 0.15, 0.8))] for y in (0.875, 0.915)
@@ -516,30 +550,55 @@ hugger = extrude('hugger', [(-0.86, 0.6), (-0.86, 0.38), (-0.83, 0.38), (-0.80, 
 rear_plate = lens('plate-rear', (0, 0.47, -0.868), (0.19, 0.14), 'plate-white', facing='rear', depth=0.012, bevel=0.0)
 
 
+def floor_sleeve(z, grow, inner):
+    """Ring of the drive case round the floorboard's full section at z (the section where the
+    floor's rear tip has reached its full width, behind that), grown outwards by `grow` (less
+    than 0 to lie inside the floor), with the inner wall at `inner`: vehicle-frame points in the
+    order of `even_half`, which has as many points."""
+    _, t, b, w = floor_row(max(z, FLOOR[2][0]))
+    return [(max(inner, x), y, z)
+            for x, y in rounded_half(t + grow, b - grow, w + grow, 0.045 + grow, 0.035 + grow, n_top=2, n_bot=1)]
+
+
 def drive_case():
     """Engine and drive case on the left of the rear wheel: a domed cover, oval from the side,
-    round over the rear pulley; its face is mid-grey inside a dark rim."""
-    inner = 0.055
-    # (z, top, bottom, outward bulge)
-    table = [(-0.735, 0.30, 0.25, 0.03), (-0.715, 0.375, 0.19, 0.075), (-0.66, 0.41, 0.172, 0.10),
-             (-0.47, 0.448, 0.168, 0.11), (-0.26, 0.43, 0.175, 0.10),
-             (-0.17, 0.38, 0.19, 0.085), (-0.12, 0.32, 0.215, 0.05), (-0.098, 0.285, 0.238, 0.012)]
-    n = segs(5, 4)
-    sections = []
-    # The far model keeps every other row of the first seven, so both ends stay; the near model
-    # also rounds the front end off into the frame.
-    for z, top, bot, out in (table if NEAR else table[:7:2]):
-        yc, ry = (top + bot) / 2, (top - bot) / 2
-        ring = []
-        for k in range(n + 1):
-            t = math.pi / 2 - math.pi * k / n
-            c, s = math.cos(t), math.sin(t)
-            # A superellipse: a broad, gently domed face with rounded edges.
-            ring.append((inner + out * abs(c) ** 0.6, yc + ry * math.copysign(abs(s) ** 0.8, s)))
-        sections.append((z, ring))
-    obj = loft('drive-case', [(r[0], r[1]) for r in sections], 'metal-dark')
-    paint_by(obj, lambda c, n_: 'mid-grey' if n_[0] > 0.75 else None)
-    return obj
+    round over the rear pulley, mid-grey with a dark inner wall. Its sections are rounded
+    superellipses cut into faces of equal length (`even_half`), so the top and bottom edges roll
+    round, and the back end closes in a point, so the cover domes over the pulley with no flat
+    end. Its top follows the rear body's underside down towards the floorboard. At the front the
+    sections ease into a sleeve a few millimetres proud of the floorboard's own rounded section,
+    point for point, over rows spaced so the cover leaves its own shape and meets the floor's
+    tangentially; one more ring inside the floor closes it. The cover's front is a smooth shoulder
+    that runs into the floorboard along a clean seam round its section, with no point and no
+    crossing of the two surfaces. The near model resamples the rows on a spline, cutting the rear
+    dome finer."""
+    # (z, top, bottom, inner wall x, outer x), back to front, up to where the sleeve starts.
+    table = [(-0.738, 0.31, 0.245, 0.055, 0.082), (-0.715, 0.375, 0.19, 0.055, 0.13),
+             (-0.66, 0.41, 0.172, 0.055, 0.155), (-0.47, 0.448, 0.168, 0.055, 0.167),
+             (-0.32, 0.432, 0.172, 0.055, 0.167)]
+    back_tip = (-0.748, 0.278, 0.06)
+    seam_z = -0.12
+    n = segs(6, 4)
+    rows = spline_rows(table, [2, 2, 1, 1], far_skip=(1, 3))
+    rings = [[(back_tip[2], back_tip[1], back_tip[0])]]
+    for z, top, bot, inner, outer in rows:
+        rings.append([(inner + x, y, z) for x, y in even_half(top, bot, outer - inner, n, 2.2, 2.2, mid=0.5)])
+    # Ease from the last row into the sleeve: (z, share of the sleeve). In the near model the
+    # share follows half a cosine, so the cover leaves its own shape and arrives at the sleeve with
+    # no turn. A ring sits where the floor's tip reaches its full width, so the cover stays outside
+    # the floor between the rings; the far model's one ring there takes most of the sleeve, so the
+    # floor's square lower corner stays inside.
+    start = rings[-1]
+    stations = segs(((-0.27, 0.25), (FLOOR[2][0], 0.75), (seam_z, 1.0)), ((FLOOR[2][0], 0.85), (seam_z, 1.0)))
+    for z, f in stations:
+        goal = floor_sleeve(z, 0.006, rows[-1][3])
+        rings.append([(p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1]), z) for p, q in zip(start, goal)])
+    rings.append(floor_sleeve(seam_z + 0.012, -0.006, rows[-1][3]))
+    case = skin('drive-case', rings, 'mid-grey')
+    # The cover is one mid-grey shell, so no colour edge draws a polygon outline round its domes;
+    # the inner wall against the wheel and the floorboard is dark.
+    paint_by(case, lambda c, nrm: 'metal-dark' if nrm[0] < -0.5 else None)
+    return soft(case)
 
 
 engine = drive_case()

@@ -8,9 +8,12 @@ nose, the rear body (side covers and tail under the seat) and the long seat. Eac
 rounded box from a few numbers, so the near model resamples the same cage into a smooth surface
 and the far model keeps the cage. The front cover has wide top corners and a bottom corner of
 three faces, so it reads round from every side, and the cowl's back closes in a dome. The
-horizontal engine hangs under the tunnel: a crankcase with a rounded side outline and rounded
-edges, a barrel with square cooling fins and side covers whose rim rolls over into a shallow dome.
-Round parts (headlamp, lamps, mirror heads, muffler) are surfaces of revolution and the front
+horizontal engine hangs under the tunnel: a crankcase with a rounded side outline and edges rolled
+round, a barrel with square cooling fins with cut corners, and side covers whose rim rolls over
+into a shallow dome. The rear hugger and the number plate have rolled rims, and faces hidden by
+other parts (the cushion's base, undersides over the crankcase) are left out of the near model.
+Round parts (headlamp, lamps, mirror heads, muffler) are surfaces of revolution, the muffler's heat
+shield a curved shell wrapped round it, and the front
 mudguard a crowned strip with rolled edges swept round the tyre, thinning at its leading end into
 a rolled lip. Tubes and stalks shade round, and the curved shells take plain smooth normals while
 small flat parts keep face-weighted ones (`finish_body`).
@@ -29,12 +32,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from mathutils import Vector  # noqa: E402
 
 from lib.core import (  # noqa: E402
-    CELL_ATTR, FAR, V, cell_index, detail, fill_cell, model_spec, new_bmesh, new_object, paint_by, reset_scene,
+    CELL_ATTR, FAR, V, VF, cell_index, detail, fill_cell, model_spec, new_bmesh, new_object, paint_by, reset_scene,
     wheel_spec,
 )
 from lib.export import export_model  # noqa: E402
 from lib.shapes import (  # noqa: E402
-    _catmull_rom, anchor, box, cylinder, decal, extrude, finish, join, lens, loft, mirror_ring, pair, recentre,
+    _catmull_rom, anchor, box, cylinder, extrude, finish, join, loft, mirror_ring, pair, recentre,
     wheel,
 )
 
@@ -118,38 +121,51 @@ def soften_tyre(obj):
 
 
 SOFT_ATTR = 'soft'
+ROUND_ATTR = 'round'
 
 
-def soft(obj):
+def soft(obj, faces=None):
     """Marks a part to shade round after `finish` (see `soften`): a thin tube, stalk or grip round
-    its girth whatever the count of its faces, a bevelled block round its edges. Returns it."""
-    attr = obj.data.attributes.new(SOFT_ATTR, 'BOOLEAN', 'FACE')
-    for item in attr.data:
-        item.value = True
+    its girth whatever the count of its faces, a bevelled block round its edges. `faces(polygon)`
+    picks the faces to mark (default all). Returns it."""
+    attr = obj.data.attributes.get(SOFT_ATTR) or obj.data.attributes.new(SOFT_ATTR, 'BOOLEAN', 'FACE')
+    for poly, item in zip(obj.data.polygons, attr.data):
+        item.value = item.value or faces is None or faces(poly)
+    return obj
+
+
+def rounded(obj, faces=None):
+    """Marks a thin round part to shade round across every edge between its marked faces, at any
+    angle (see `soften`): a bar of four or five faces round its girth turns more than the `soft`
+    limit at each edge. `faces(polygon)` picks the faces (default all); a flat end left unmarked
+    keeps its rim. Returns it."""
+    attr = obj.data.attributes.new(ROUND_ATTR, 'BOOLEAN', 'FACE')
+    for poly, item in zip(obj.data.polygons, attr.data):
+        item.value = faces is None or faces(poly)
     return obj
 
 
 def soften(body):
     """After `finish`: clears the sharp mark on edges between two faces of a part marked `soft`
-    that turn by less than 65 degrees, so a tube shades round while its ends stay hard. Removes
-    the mark."""
+    that turn by less than 65 degrees, so a tube shades round while its ends stay hard, and on
+    every edge between two faces marked `rounded`. Removes the marks."""
     mesh = body.data
-    marks = mesh.attributes.get(SOFT_ATTR)
     sharp = mesh.attributes.get('sharp_edge')
-    if marks is None:
-        return body
-    if sharp is not None:
-        faces_of = {}
-        for poly in mesh.polygons:
-            if marks.data[poly.index].value:
-                for key in poly.edge_keys:
-                    faces_of.setdefault(key, []).append(poly.normal)
-        limit = math.radians(65)
-        for edge in mesh.edges:
-            around = faces_of.get(edge.key, [])
-            if len(around) == 2 and around[0].angle(around[1], 0.0) < limit:
-                sharp.data[edge.index].value = False
-    mesh.attributes.remove(mesh.attributes[SOFT_ATTR])
+    for name, limit in ((SOFT_ATTR, math.radians(65)), (ROUND_ATTR, math.pi)):
+        marks = mesh.attributes.get(name)
+        if marks is None:
+            continue
+        if sharp is not None:
+            faces_of = {}
+            for poly in mesh.polygons:
+                if marks.data[poly.index].value:
+                    for key in poly.edge_keys:
+                        faces_of.setdefault(key, []).append(poly.normal)
+            for edge in mesh.edges:
+                around = faces_of.get(edge.key, [])
+                if len(around) == 2 and around[0].angle(around[1], 0.0) <= limit:
+                    sharp.data[edge.index].value = False
+        mesh.attributes.remove(mesh.attributes[name])
     return body
 
 
@@ -261,8 +277,138 @@ def revolve(name, centre, axis, profile, cells, segments, scale=(1.0, 1.0), cap_
 
 
 def tube(name, a, b, radius, cell, near=8, far=6, caps=False, radius_b=None):
-    """A round bar from `a` to `b`, lighter in the far model, shading round (see `soft`)."""
-    return soft(cylinder(name, a, b, radius, cell, segments=segs(near, far), caps=caps, radius_b=radius_b))
+    """A round bar from `a` to `b`, lighter in the far model, shading round round its girth
+    whatever the count of its faces, its capped ends kept flat (see `rounded`)."""
+    obj = cylinder(name, a, b, radius, cell, segments=segs(near, far), caps=caps, radius_b=radius_b)
+    axis = (V(*b) - V(*a)).normalized()
+    return rounded(obj, lambda poly: abs(poly.normal.dot(axis)) < 0.7)
+
+
+def rod(name, a, b, radius, cell, segments, start_cap=True, dome=True):
+    """Thin round bar from `a` to `b` that rounds off into a domed tip at `b` (a short blunt cone
+    on a bar too thin for the dome to show, without `dome`); its start is capped flat, or left open
+    where it is buried in another part. It shades round all over, its flat start cap kept (see
+    `rounded`)."""
+    a, b = Vector(a), Vector(b)
+    length, r = (b - a).length, radius
+    tip = [(length - 1.3 * r, r), (length - 0.4 * r, 0.72 * r)] if dome else [(length - r, r)]
+    profile = [(0.0, r), *tip, (length, 0)]
+    obj = revolve(name, tuple(a), tuple(b - a), profile, [cell] * (len(profile) - 1), segments,
+                  cap_start=start_cap)
+    return rounded(obj, lambda poly: len(poly.vertices) <= 4)
+
+
+def bent_tube(name, points, radius, cell, segments):
+    """Round bar along a path of vehicle-frame points, a ring at each point square to the path,
+    widened at a bend so the bar keeps its girth; the ends are capped. It shades round all over,
+    its end caps kept flat (see `rounded`)."""
+    pts = [Vector(p) for p in points]
+    dirs = [(q - p).normalized() for p, q in zip(pts, pts[1:])]
+    tangents = [dirs[0]] + [(d0 + d1).normalized() for d0, d1 in zip(dirs, dirs[1:])] + [dirs[-1]]
+    up = Vector((0, 1, 0))
+    u = (up - tangents[0] * up.dot(tangents[0])).normalized()
+    rings = []
+    for k, (p, t) in enumerate(zip(pts, tangents)):
+        if k:
+            u = tangents[k - 1].rotation_difference(t) @ u
+        v = t.cross(u)
+        widen = 1.0 if k in (0, len(pts) - 1) else 1 / max(0.5, dirs[k - 1].dot(t))
+        rings.append([tuple(p + (u * math.cos(2 * math.pi * i / segments)
+                                 + v * math.sin(2 * math.pi * i / segments)) * radius * widen)
+                      for i in range(segments)])
+    obj = skin(name, rings, cell)
+    return rounded(obj, lambda poly: len(poly.vertices) == 4)
+
+
+def drop_inside(obj, other):
+    """Deletes the faces of a part that lie wholly inside the closed part `other`: every corner of
+    the face is at least 1 mm inside, seen along all six axis directions. Returns the part."""
+    dirs = [Vector(d) for d in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1))]
+
+    def inside(co):
+        for d in dirs:
+            hit, loc, normal, _ = other.ray_cast(co, d)
+            if not hit or normal.dot(d) <= 0 or (loc - co).length < 0.001:
+                return False
+        return True
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    gone = [f for f in bm.faces if all(inside(v.co) for v in f.verts)]
+    bmesh.ops.delete(bm, geom=gone, context='FACES')
+    bm.to_mesh(obj.data)
+    bm.free()
+    return obj
+
+
+def drop_faces(obj, rule):
+    """Deletes the faces of a part hidden inside another one: `rule((x, y, z), (nx, ny, nz))` gets
+    the face centre and normal in the vehicle frame and returns True for a face to delete."""
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    gone = [f for f in bm.faces if rule(VF(f.calc_center_median()), VF(f.normal))]
+    bmesh.ops.delete(bm, geom=gone, context='FACES')
+    bm.to_mesh(obj.data)
+    bm.free()
+    return obj
+
+
+def rounded_plate(name, outline, x0, x1, cell, edge, steps=1):
+    """Flat part across x from `x0` to `x1` whose side outline `outline` ((z, y) points, closed) has
+    every rim edge rolled round in a quarter circle of radius `edge` cut into `steps` faces: the
+    outline drawn in on each face, then widening out to the full outline round the rim. It shades
+    round (see `soft`), and its extremes are those of the outline."""
+    cz = sum(z for z, _ in outline) / len(outline)
+    cy = sum(y for _, y in outline) / len(outline)
+    n = len(outline)
+
+    def inset(i, d):
+        """Outline point i moved `d` inwards, so each edge of the outline moves in by `d`."""
+        (za, ya), (zb, yb), (zc, yc) = outline[i - 1], outline[i], outline[(i + 1) % n]
+        e1 = Vector((zb - za, yb - ya)).normalized()
+        e2 = Vector((zc - zb, yc - yb)).normalized()
+        n1, n2 = Vector((-e1.y, e1.x)), Vector((-e2.y, e2.x))
+        bis = (n1 + n2).normalized()
+        if bis.dot(Vector((cz - zb, cy - yb))) < 0:
+            bis = -bis
+        scale = d / max(0.35, abs(bis.dot(n1)))
+        return (zb + bis.x * scale, yb + bis.y * scale)
+    roll = []
+    for k in range(steps + 1):
+        a = 0.5 * math.pi * k / steps
+        roll.append((edge * (1 - math.sin(a)), edge * (1 - math.cos(a))))
+    rings = []
+    for x, toward, order in ((x0, math.copysign(1, x1 - x0), roll), (x1, math.copysign(1, x0 - x1), roll[::-1])):
+        for d, off in order:
+            rings.append([(x + toward * off, y, z) for z, y in (inset(i, d) if d > 1e-9 else outline[i]
+                                                                  for i in range(n))])
+    return soft(skin(name, rings, cell))
+
+
+def rear_plate_part(name, at, size, depth, cell='plate-white', edge=0.004):
+    """Blank number plate facing the rear, centred on `at`, `size` (width, height): its rear face
+    is drawn in by `edge` and rolls out to the full outline, so its rim reads round (see `soft`)."""
+    x, y, z = at
+    w, h = size[0] / 2, size[1] / 2
+    back = z - depth / 2
+    rings = []
+    for dz, d in ((0.0, edge), (edge, 0.0), (depth, 0.0)):
+        rings.append([(x + sx * (w - d), y + sy * (h - d), back + dz)
+                      for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1))])
+    return soft(skin(name, rings, cell))
+
+
+def fin(name, at, w, h, corner, cell):
+    """Thin square cooling fin across the barrel, `w` by `h` with its corners cut off by `corner`;
+    it shades round its rim (see `soft`), so the cut corners read round."""
+    x0, y0, z0 = at
+    hw, hh = w / 2, h / 2
+    pts = []
+    for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1)):
+        # Each corner, anticlockwise: the end of the side edge, then the start of the top or bottom.
+        corner_pts = [(x0 + sx * hw, y0 + sy * (hh - corner)), (x0 + sx * (hw - corner), y0 + sy * hh)]
+        pts.extend(corner_pts if sx * sy > 0 else corner_pts[::-1])
+    rings = [[(x, y, z0 + dz) for x, y in pts] for dz in (-0.006, 0.006)]
+    return soft(skin(name, rings, cell))
 
 
 # Front cover, back (the backbone tunnel) to the nose: (z, top, bottom, half width, top corner
@@ -272,7 +418,7 @@ def tube(name, a, b, radius, cell, near=8, far=6, caps=False, radius_b=None):
 FRONT = [(-0.02, 0.47, 0.41, 0.075, 0.035), (0.14, 0.565, 0.40, 0.10, 0.055),
          (0.22, 0.665, 0.408, 0.128, 0.07), (0.30, 0.78, 0.435, 0.15, 0.085), (0.37, 0.89, 0.483, 0.165, 0.09),
          (0.42, 0.955, 0.54, 0.17, 0.09), (0.50, 0.95, 0.66, 0.14, 0.08), (0.555, 0.90, 0.79, 0.07, 0.04)]
-FRONT_HALF = len(rounded_half(1.0, 0.0, 0.5, 0.1, 0.035, n_top=4, n_bot=3))
+FRONT_HALF = len(rounded_half(1.0, 0.0, 0.5, 0.1, 0.035, n_top=4, n_bot=2))
 
 
 def front_cell(_i, j):
@@ -283,8 +429,10 @@ def front_cell(_i, j):
 
 
 front = shell('front-cover', FRONT,
-              lambda z, t, b, w, rt: rounded_half(t, b, w, rt, 0.035, crown=0.004, n_top=4, n_bot=3),
+              lambda z, t, b, w, rt: rounded_half(t, b, w, rt, 0.035, crown=0.004, n_top=4, n_bot=2),
               1, cell=front_cell, cap_cell=PAINT, far_skip=(2, 4), cap_back=False)
+# Its bottom corner has two faces; it shades round there (see `soft`), its nose cap stays an edge.
+soft(front)
 
 
 def front_width(z):
@@ -324,16 +472,26 @@ SEAT = [(-0.912, 0.775, 0.745, 0.045), (-0.90, 0.80, 0.745, 0.08), (-0.865, 0.83
         (-0.50, 0.85, 0.74, 0.138), (-0.30, 0.833, 0.725, 0.133),
         (-0.10, 0.815, 0.715, 0.125), (-0.03, 0.775, 0.70, 0.075), (-0.015, 0.745, 0.70, 0.04)]
 seat = shell('seat', SEAT, lambda z, t, b, w: cushion_half(t, b, w, n=3), 1, 'seat-black', far_skip=(0, 4, 7))
+# The cushion sits down inside the rear body, so the near model leaves out its hidden flat base, the
+# rear body's crown inside the cushion, and the undersides of the rear body and the front cover
+# where they lie on or just over the wider crankcase, which hides them from below.
+if NEAR:
+    drop_faces(seat, lambda c, n: n[1] < -0.9)
+    drop_faces(rear, lambda c, n: n[1] < -0.8 and -0.27 < c[2] < 0.07)
+    drop_faces(front, lambda c, n: n[1] < -0.8 and c[2] < 0.12)
+    # The front cover's top inside the cowl, and the cowl's underside inside the front cover.
+    drop_faces(front, lambda c, n: n[1] > 0.5 and c[1] > 0.935 and abs(c[0]) < 0.10 and 0.44 < c[2] < 0.53)
+    drop_faces(cowl, lambda c, n: n[1] < -0.5 and abs(c[0]) < 0.10 and 0.44 < c[2] < 0.52)
+    drop_faces(rear, lambda c, n: n[1] > 0.6 and abs(c[0]) < 0.105 and -0.87 < c[2] < -0.11)
 # A piping line round the cushion's edge.
 paint_by(seat, lambda c, n: 'dark-grey' if abs(n[1]) < 0.25 and c[1] < 0.75 else None)
 
 # Front fork: chrome stanchions into dark sleeves under the cowl.
 fork = [
     join(f'fork-{s}', [
-        tube(f'fork-leg-{s}', (s * 0.066, R - 0.03, FRONT_AXLE), (s * 0.06, 0.62, 0.545), 0.021, 'chrome', near=10,
-             far=4),
+        tube(f'fork-leg-{s}', (s * 0.066, R - 0.03, FRONT_AXLE), (s * 0.06, 0.62, 0.545), 0.021, 'chrome', far=4),
         tube(f'fork-sleeve-{s}', (s * 0.06, 0.62, 0.545), (s * 0.055, HEAD[1], HEAD[0]), 0.027, 'trim-black',
-             near=10, far=4),
+             far=4),
     ])
     for s in (1, -1)
 ]
@@ -341,15 +499,17 @@ fork = [
 
 def fender():
     """Front mudguard following the tyre: a crowned strip whose edges roll under towards the tyre,
-    swept round the axle from ahead of the fork to behind it in steps of about 20 degrees. In the
+    swept round the axle from ahead of the fork to behind it in steps of about 25 degrees. In the
     near model the leading end thins and narrows over three rings into a rolled lip and the
     trailing end tapers to a point; the lip stays behind the front of the tyre at both detail
     levels."""
     if NEAR:
-        half = [(0.0, 0.052), (0.034, 0.047), (0.054, 0.033), (0.05, 0.019), (0.0, 0.028)]
+        # The underside facing the tyre is one face across, from rolled edge to rolled edge.
+        half = [(0.0, 0.052), (0.034, 0.047), (0.054, 0.033), (0.05, 0.019)]
+        section = half + [(-x, d) for x, d in reversed(half[1:])]
     else:
         half = [(0.0, 0.052), (0.052, 0.04), (0.054, 0.024), (0.0, 0.032)]
-    section = half + [(-x, d) for x, d in reversed(half[1:-1])]
+        section = half + [(-x, d) for x, d in reversed(half[1:-1])]
     a0, sweep = 0.6, 1.85
 
     def ring(a, f):
@@ -360,7 +520,7 @@ def fender():
     else:
         # (angle, scale of the section): the leading lip, then the sweep, then the trailing point.
         lip = [(a0 - 0.035, 0.22), (a0 - 0.012, 0.55), (a0 + 0.03, 0.84)]
-        main = [(a0 + 0.1 + k * (sweep - 0.1) / 5, 1.0) for k in range(6)]
+        main = [(a0 + 0.1 + k * (sweep - 0.1) / 4, 1.0) for k in range(5)]
         rings = [ring(a, f) for a, f in lip + main[:-1] + [(a0 + sweep, 0.6)]]
         tip = R + 0.042
         rings.append([(0.0, R + tip * math.sin(a0 + sweep + 0.04), FRONT_AXLE + tip * math.cos(a0 + sweep + 0.04))])
@@ -373,133 +533,193 @@ def fender():
 
 
 mudguard = fender()
+if NEAR:
+    # Its trailing point runs up inside the front cover.
+    drop_inside(mudguard, front)
 
 # Engine: a rounded crankcase under the tunnel, the barrel pointing forward with square cooling
 # fins and its head, domed covers on both sides (magneto on the left, clutch on the right), the
 # kick and gear levers.
-# The crankcase is a slab with a rounded side outline and rounded edges: the bevel shades round
-# with the flat sides (see `soft`).
-CRANKCASE = segs([(0.02, 0.432), (-0.12, 0.43), (-0.225, 0.417), (-0.272, 0.375), (-0.29, 0.30), (-0.262, 0.225),
-                  (-0.205, 0.186), (-0.08, 0.168), (0.03, 0.166), (0.095, 0.178), (0.118, 0.215), (0.122, 0.29),
+# The crankcase is a slab with a rounded side outline and edges rolled round in two bevel segments,
+# which shade round with the flat sides (see `soft`).
+CRANKCASE = segs([(0.02, 0.432), (-0.225, 0.417), (-0.272, 0.375), (-0.29, 0.30), (-0.262, 0.225),
+                  (-0.205, 0.186), (0.03, 0.166), (0.095, 0.178), (0.118, 0.215), (0.122, 0.29),
                   (0.115, 0.36), (0.08, 0.415)],
                  [(-0.25, 0.42), (-0.29, 0.30), (-0.22, 0.19), (0.02, 0.165), (0.12, 0.20), (0.12, 0.36),
                   (0.02, 0.43)])
-crankcase = soft(extrude('crankcase', CRANKCASE, 0.20, 'metal-dark', bevel=segs(0.024, 0), segments=1, smooth=True,
-                         max_steps=1))
+crankcase = (rounded_plate('crankcase', CRANKCASE, 0.10, -0.10, 'metal-dark', 0.026, steps=2) if NEAR
+             else soft(extrude('crankcase', CRANKCASE, 0.20, 'metal-dark')))
 BARREL_A, BARREL_B = Vector((0, 0.31, 0.08)), Vector((0, 0.335, 0.27))
 BARREL_LEN = (BARREL_B - BARREL_A).length
 barrel = revolve('engine-barrel', tuple(BARREL_A), tuple(BARREL_B - BARREL_A),
-                 segs([(0.0, 0.06), (0.12, 0.068), (BARREL_LEN, 0.068)], [(0.0, 0.068), (BARREL_LEN, 0.068)]),
-                 ['mid-grey', 'mid-grey'][:segs(2, 1)], segs(8, 6), cap_start=False)
-# Square cooling fins round the barrel, as on the real air-cooled engine.
-fins = detail([box(f'fin-{k}', (0.17, 0.165, 0.012), tuple(BARREL_A + (BARREL_B - BARREL_A) * t), 'mid-grey')
-               for k, t in enumerate((0.42, 0.62, 0.82))])
+                 [(0.0, 0.068), (BARREL_LEN, 0.068)], ['mid-grey'], segs(8, 6), cap_start=False)
+if NEAR:
+    # Its end lies against the head's back face.
+    drop_faces(barrel, lambda c, n: n[2] > 0.9)
+# Square cooling fins round the barrel, as on the real air-cooled engine, with rounded corners.
+fins = detail([fin(f'fin-{k}', tuple(BARREL_A + (BARREL_B - BARREL_A) * t), 0.17, 0.165, 0.03, 'mid-grey')
+               for k, t in enumerate((0.48, 0.78))])
 head = soft(box('engine-head', (0.15, 0.14, 0.06), (0, 0.338, 0.30), 'metal-dark', bevel=segs(0.02, 0), segments=1))
 
 
-def side_cover(name, centre, direction, radius, cell):
+def side_cover(name, centre, direction, radius, cell, segments):
     """Domed engine side cover facing `direction` along x: a short rim rolling over into a shallow
-    dome."""
-    profile = segs([(0.0, radius), (0.012, radius * 0.95), (0.024, radius * 0.7), (0.03, 0)],
+    dome, with no turn sharp enough to shade as an edge, and enough segments round it that its
+    outline reads as a circle up close."""
+    profile = segs([(0.0, radius), (0.016, radius * 0.86), (0.031, 0)],
                    [(0.0, radius), (0.025, radius * 0.75), (0.03, 0)])
-    return revolve(name, centre, (direction, 0, 0), profile, [cell] * (len(profile) - 1), segs(12, 6),
-                   cap_start=False)
+    return soft(revolve(name, centre, (direction, 0, 0), profile, [cell] * (len(profile) - 1),
+                        segs(segments, 6), cap_start=False))
 
 
-magneto = side_cover('magneto-cover', (0.10, 0.28, -0.13), 1, 0.10, 'mid-grey')
-clutch = side_cover('clutch-cover', (-0.10, 0.27, -0.03), -1, 0.09, 'light-grey')
+# The clutch cover sits high enough on the crankcase for the exhaust to pass under it.
+magneto = side_cover('magneto-cover', (0.10, 0.28, -0.13), 1, 0.10, 'mid-grey', 24)
+clutch = side_cover('clutch-cover', (-0.10, 0.325, -0.03), -1, 0.08, 'light-grey', 28)
+# The levers rise out of the crankcase's side, their buried ends open, and round off into domed
+# tips; the gear lever passes over the foot peg.
 levers = detail(lambda: join('engine-levers', [
-    tube('kick-lever', (-0.13, 0.36, -0.18), (-0.15, 0.48, -0.30), 0.012, 'trim-black', near=3),
-    tube('gear-lever', (0.11, 0.25, 0.0), (0.17, 0.27, 0.10), 0.01, 'trim-black', near=3),
+    rod('kick-lever', (-0.095, 0.36, -0.18), (-0.15, 0.48, -0.30), 0.012, 'trim-black', 5, start_cap=False, dome=False),
+    rod('gear-lever', (0.095, 0.30, -0.02), (0.16, 0.31, 0.12), 0.01, 'trim-black', 5, start_cap=False, dome=False),
 ]))
 
-# Rider foot peg bar and the passenger's pegs.
+# Rider foot peg bar and the passenger's pegs. In the near model the bar is a peg each side out of
+# the crankcase, and every peg rounds off into a blunt tip.
 pegs = [
-    tube('peg-front', (0.21, 0.27, 0.05), (-0.21, 0.27, 0.05), 0.017, 'rubber', near=6, far=4),
-    pair(tube('peg-rear', (0.13, 0.33, -0.42), (0.22, 0.33, -0.43), 0.015, 'rubber', near=4, far=4)),
+    *([rod(f'peg-front-{s}', (s * 0.09, 0.27, 0.05), (s * 0.21, 0.27, 0.05), 0.017, 'rubber', 5, start_cap=False,
+           dome=False) for s in (1, -1)] if NEAR
+      else [tube('peg-front', (0.21, 0.27, 0.05), (-0.21, 0.27, 0.05), 0.017, 'rubber', near=5, far=4)]),
+    pair(rod('peg-rear', (0.13, 0.33, -0.42), (0.22, 0.33, -0.43), 0.015, 'rubber', 4, dome=False) if NEAR
+         else tube('peg-rear', (0.13, 0.33, -0.42), (0.22, 0.33, -0.43), 0.015, 'rubber', near=4, far=4)),
 ]
 
-# Swing arm on the right; the chain guard covers the left one. Twin tapered rear shocks.
-swingarm = tube('swingarm', (-0.085, 0.29, -0.08), (-0.075, R, REAR_AXLE), 0.022, 'dark-grey')
-chain_guard = extrude('chain-guard', [(-0.05, 0.36), (-0.62, 0.36), (-0.68, 0.32), (-0.62, 0.26), (-0.05, 0.26)],
+# Swing arm on the right; the chain guard covers the left one, its front end tucked under the
+# magneto cover. Twin tapered rear shocks.
+swingarm = tube('swingarm', (-0.085, 0.29, -0.08), (-0.075, R, REAR_AXLE), 0.022, 'dark-grey', near=6)
+chain_guard = extrude('chain-guard', [(-0.12, 0.36), (-0.62, 0.36), (-0.68, 0.32), (-0.62, 0.26), (-0.12, 0.26)],
                       0.025, 'trim-black', x=0.095)
 shocks = pair(tube('shock', (0.10, 0.32, -0.57), (0.115, 0.62, -0.49), 0.024, 'chrome', near=6, radius_b=0.018))
 
-# Exhaust on the right: down pipe under the engine, a long tapered chrome muffler with a black
-# heat shield laid onto it.
-header = tube('exhaust-header', (-0.03, 0.26, 0.30), (-0.13, 0.20, -0.25), 0.022, 'dark-grey')
+# Exhaust on the right: down pipe from under the head, passing below the clutch cover, and a long
+# tapered chrome muffler with a black heat shield wrapped round its outer side.
+header = tube('exhaust-header', (-0.03, 0.25, 0.30), (-0.13, 0.20, -0.25), 0.022, 'dark-grey', near=6)
 MUFFLER_A, MUFFLER_B = Vector((-0.13, 0.22, -0.24)), Vector((-0.15, 0.36, -0.86))
 MUFFLER_LEN = (MUFFLER_B - MUFFLER_A).length
-muffler = revolve('muffler', tuple(MUFFLER_A), tuple(MUFFLER_B - MUFFLER_A),
-                  segs([(0.0, 0.028), (0.07, 0.044), (0.57, 0.052), (MUFFLER_LEN, 0.022)],
-                       [(0.0, 0.03), (0.08, 0.046), (0.59, 0.05), (MUFFLER_LEN, 0.024)]),
-                  ['chrome', 'chrome', 'trim-black'],
-                  segs(8, 6))
+# The near muffler's black tail rolls round a shoulder into a broad, slightly domed end that shades
+# round with it (see `soft`), not a cone.
+MUFFLER = segs([(0.0, 0.028), (0.07, 0.044), (0.57, 0.052), (0.603, 0.049), (MUFFLER_LEN, 0.034),
+                (MUFFLER_LEN + 0.005, 0)],
+               [(0.0, 0.03), (0.08, 0.046), (0.59, 0.05), (MUFFLER_LEN, 0.024)])
+muffler = revolve('muffler', tuple(MUFFLER_A), tuple(MUFFLER_B - MUFFLER_A), MUFFLER,
+                  segs(['chrome', 'chrome'] + ['trim-black'] * 3, ['chrome', 'chrome', 'trim-black']),
+                  segs(12, 6))
+if NEAR:
+    soft(muffler)
 
 
-def muffler_y(z):
-    """Height of the muffler's axis at z."""
-    t = (MUFFLER_A.z - z) / (MUFFLER_A.z - MUFFLER_B.z)
-    return MUFFLER_A.y + (MUFFLER_B.y - MUFFLER_A.y) * t
+def wrap(name, a, b, profile, toward, spread, stations, cell, n=7):
+    """Curved shell wrapped round the outer side of a round part about the axis from `a` to `b`
+    (its radius along the axis from `profile`, as given to `revolve`), centred on the direction
+    `toward` and `spread` radians either way. `stations` lists (distance along the axis, lift off
+    the surface); the side edges sit 3 mm off the surface, as low as the end stations, so the
+    shell rolls down onto the part with no raised edge and never touches it. One-sided, facing
+    out."""
+    a, b = Vector(a), Vector(b)
+    edge = 0.003
+    ax = (b - a).normalized()
+    u = Vector((1, 0, 0)) if abs(ax.x) < 0.9 else Vector((0, 1, 0))
+    u = (u - ax * u.dot(ax)).normalized()
+    v = ax.cross(u)
+    t = Vector(toward)
+    centre = math.atan2(t.dot(v), t.dot(u))
+
+    def radius(along):
+        for (a0, r0), (a1, r1) in zip(profile, profile[1:]):
+            if a0 <= along <= a1:
+                return r0 + (r1 - r0) * (along - a0) / (a1 - a0)
+        raise ValueError(f'{name}: {along} is off the part')
+    bm = new_bmesh()
+    rows = []
+    for along, lift in stations:
+        row = []
+        for k in range(n):
+            f = 2 * k / (n - 1) - 1
+            ang = centre + spread * f
+            rr = radius(along) + edge + (lift - edge) * (1 - f ** 4)
+            row.append(bm.verts.new(V(*(a + ax * along + (u * math.cos(ang) + v * math.sin(ang)) * rr))))
+        rows.append(row)
+    for r0, r1 in zip(rows, rows[1:]):
+        for k in range(n - 1):
+            face = bm.faces.new((r0[k], r0[k + 1], r1[k + 1], r1[k]))
+            face.normal_update()
+            mid = face.calc_center_median()
+            out = VF(mid)
+            along = (Vector(out) - a).dot(ax)
+            radial = Vector(out) - a - ax * along
+            if Vector(VF(face.normal)).dot(radial) < 0:
+                face.normal_flip()
+    fill_cell(bm, bm.faces, cell)
+    return soft(new_object(name, bm))
 
 
-shield = detail(lambda: decal('heat-shield', muffler, [
-    [((-0.14, muffler_y(z) + dy, z), (-1, 0.15, 0)) for z in (-0.30, -0.45, -0.60)]
-    for dy in (-0.028, 0.0, 0.03)
-], 'trim-black', offset=0.006, skirt='trim-black'))
+shield = detail(lambda: wrap('heat-shield', MUFFLER_A, MUFFLER_B, MUFFLER, (-1, 0.15, 0), 1.2,
+                             [(0.08, 0.003), (0.13, 0.008), (0.40, 0.008), (0.45, 0.003)], 'trim-black'))
 
 # Handlebar: grips out of the cowl, the brake and clutch levers ahead of them, mirrors on stalks.
 BAR_Y, BAR_Z = 1.0, 0.47
 grips = pair(tube('grip', (0.17, BAR_Y, BAR_Z), (0.315, BAR_Y, BAR_Z - 0.02), 0.02, 'rubber', near=6, far=4))
-bar_levers = detail(lambda: pair(tube('bar-lever', (0.17, BAR_Y + 0.012, BAR_Z + 0.04),
-                                      (0.30, BAR_Y + 0.008, BAR_Z + 0.03), 0.007, 'mid-grey', near=3)))
+bar_levers = detail(lambda: pair(rod('bar-lever', (0.17, BAR_Y + 0.012, BAR_Z + 0.04),
+                                     (0.30, BAR_Y + 0.008, BAR_Z + 0.03), 0.007, 'mid-grey', 5, dome=False)))
 
 
 def mirror_head():
-    """Oval mirror head: a domed back, a rim and the glass towards the rider."""
+    """Oval mirror head: a domed back, a rim and the glass towards the rider. It shades with plain
+    smooth normals (see `finish_body`), so the back reads as a dome."""
     return revolve('mirror-head', (0.295, 1.063, 0.44), (0, 0, 1),
-                   [(-0.008, 0), (-0.01, 0.046), (0.024, 0)], ['glass-light', 'trim-black'], segs(12, 6),
+                   [(-0.008, 0), (-0.01, 0.046), (0.024, 0)], ['glass-light', 'trim-black'], segs(10, 6),
                    scale=(1.2, 0.85))
 
 
 mirrors = join('mirrors', [
-    pair(tube('mirror-stalk', (0.20, 1.04, 0.47), (0.282, 1.06, 0.445), 0.009, 'chrome', near=6, far=4)),
+    pair(tube('mirror-stalk', (0.20, 1.04, 0.47), (0.282, 1.06, 0.445), 0.009, 'chrome', near=5, far=4)),
     pair(mirror_head()),
 ])
 
 
-def bulb(name, at, facing, size, cell, segments=10):
-    """Small round lamp, a domed lens facing (0, 0, +-1)."""
-    return revolve(name, at, (0, 0, facing),
-                   segs([(-0.01, size), (0.01, size * 0.8), (0.02, 0)], [(-0.01, size), (0.02, 0)]),
-                   segs([cell, cell], [cell]), segs(segments, 5), scale=(1.25, 0.8), cap_start=False)
+def bulb(name, at, facing, size, cell, segments=8):
+    """Small round lamp, a domed lens facing (0, 0, +-1). It shades round across the dome (see
+    `soft` and `finish_body`)."""
+    return soft(revolve(name, at, (0, 0, facing),
+                        segs([(-0.01, size), (0.006, size * 0.86), (0.02, 0)], [(-0.01, size), (0.02, 0)]),
+                        segs([cell, cell], [cell]), segs(segments, 5), scale=(1.25, 0.8), cap_start=False))
 
 
 # Lamps: a wide oval headlamp in the cowl nose, indicators on the cowl corners, the tail lamp in
 # the tail tip and rear indicators on short stalks beside it.
+indicators = [pair(bulb('indicator-front', (0.15, 0.985, 0.612), 1, 0.024, 'indicator')),
+              pair(bulb('indicator-rear', (0.125, 0.70, -0.935), -1, 0.022, 'indicator', segments=7))]
 lamps = [
+    *indicators,
     revolve('headlamp', (0, 0.985, 0.685), (0, 0, 1),
             segs([(0.0, 0.06), (0.01, 0.055), (0.024, 0)], [(0.0, 0.06), (0.024, 0)]),
-            segs(['chrome', 'headlamp'], ['headlamp']), segs(14, 8), scale=(1.15, 0.55), cap_start=False),
-    pair(bulb('indicator-front', (0.15, 0.985, 0.612), 1, 0.024, 'indicator')),
+            segs(['chrome', 'headlamp'], ['headlamp']), segs(12, 8), scale=(1.15, 0.55), cap_start=False),
     revolve('tail-lamp', (0, 0.712, -0.958), (0, 0, -1),
             segs([(0.0, 0.03), (0.012, 0.027), (0.024, 0)], [(0.0, 0.03), (0.024, 0)]),
             ['tail-lamp', 'tail-lamp'], segs(10, 6), scale=(2.2, 1.0), cap_start=False),
-    pair(bulb('indicator-rear', (0.125, 0.70, -0.935), -1, 0.022, 'indicator')),
-    pair(tube('indicator-stalk', (0.06, 0.70, -0.925), (0.12, 0.70, -0.932), 0.008, 'trim-black', near=4,
+    pair(tube('indicator-stalk', (0.06, 0.70, -0.925), (0.12, 0.70, -0.932), 0.008, 'trim-black', near=3,
               far=4)),
 ]
 
-# Rear hugger with the number plate under the tail, and a chrome grab rail round the pillion.
-hugger = extrude('hugger', [(-0.93, 0.66), (-0.93, 0.46), (-0.90, 0.46), (-0.86, 0.6), (-0.76, 0.6)], 0.075,
-                 'trim-black')
-rear_plate = lens('plate-rear', (0, 0.53, -0.938), (0.19, 0.13), 'plate-white', facing='rear', depth=0.012,
-                  bevel=0.0)
-rail = [
+# Rear hugger with rolled edges and the number plate under the tail, and a chrome grab rail round the
+# pillion, one round bar whose back corners bend round in the near model.
+HUGGER = [(-0.93, 0.66), (-0.93, 0.46), (-0.90, 0.46), (-0.86, 0.6), (-0.76, 0.6)]
+hugger = (rounded_plate('hugger', HUGGER, 0.0375, -0.0375, 'trim-black', 0.008) if NEAR
+          else extrude('hugger', HUGGER, 0.075, 'trim-black'))
+rear_plate = rear_plate_part('plate-rear', (0, 0.53, -0.938), (0.19, 0.13), 0.012)
+RAIL = [(0.14, 0.77, -0.52), (0.13, 0.80, -0.82), (0.10, 0.80, -0.85)]
+rail = ([bent_tube('rail', RAIL + [(-x, y, z) for x, y, z in reversed(RAIL)], 0.013, 'chrome', 5)] if NEAR else [
     tube('rail-side', (0.14, 0.77, -0.52), (0.13, 0.80, -0.85), 0.013, 'chrome', near=4, far=4),
     tube('rail-side-r', (-0.14, 0.77, -0.52), (-0.13, 0.80, -0.85), 0.013, 'chrome', near=4, far=4),
-    *detail([tube('rail-back', (0.13, 0.80, -0.85), (-0.13, 0.80, -0.85), 0.013, 'chrome', near=4)]),
-]
+])
 
 # Triangles per part, printed so the budget can be steered towards the painted shells.
 PARTS = {'front': front, 'cowl': cowl, 'rear': rear, 'seat': seat, 'fork': fork, 'mudguard': mudguard,
@@ -520,7 +740,8 @@ for label, part in PARTS.items():
 body = finish_body([front, cowl, rear, seat, *fork, mudguard, crankcase, barrel, *fins, head, magneto, clutch, levers,
                     *pegs, swingarm, chain_guard, shocks, header, muffler, shield, grips, bar_levers, mirrors, *lamps,
                     hugger, rear_plate, *rail],
-                   curved=[front, cowl, rear, seat, mudguard, barrel, magneto, clutch, muffler])
+                   curved=[front, cowl, rear, seat, mudguard, barrel, magneto, clutch, muffler, shield, mirrors,
+                           *indicators])
 wheels = {
     'wheel-front': soften_tyre(wheel('wf', 'bike-large', (0, R, FRONT_AXLE))),
     'wheel-back': soften_tyre(wheel('wb', 'bike-large', (0, R, REAR_AXLE))),

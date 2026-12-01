@@ -11,10 +11,12 @@ side; the wheel arches are cut by raising the bottom of the sections over each a
 front and rear faces are the loft's caps. The windscreen, the headlamp clusters and the rear lamp
 columns are decals laid onto the shell, so they wrap round the corners; side windows with rounded
 corners, the two passenger doors on the right (kerb) side, the destination sign, the grilles and
-the plates are panels set just proud of the surface. The green cant stripe and, at the rear, the
-black window band stop where the end corners start. Wrap-around bumpers are a rounded profile
-swept round each end that sinks flush into the sides round the corners, the mirrors are rounded
-heads on curved arms, and a rounded air-conditioning unit tops the roof.
+the plates are panels set just proud of the surface. The green cant stripe ends just short of
+each end corner in a round end, and at the rear the black window band ends behind the last pane
+in round corners, so neither stops in a square edge. At the front the black surround of the
+windscreen follows the corner round to the side, where it meets the window band. Wrap-around
+bumpers are a rounded profile swept round each end that eases into the sides past the corners,
+the mirrors are rounded heads on curved arms, and a rounded air-conditioning unit tops the roof.
 """
 
 import math
@@ -150,13 +152,14 @@ def body_cell(i, j):
     z = (ZS[i] + ZS[i + 1]) / 2
     if band == SKIRT and in_arch(z):
         return 'trim-black'                  # rolled lip into the wheel arch
-    front_corner, rear_corner = z > FRONT - FRONT_PLAN_R, z < REAR + REAR_PLAN_R
-    # The cant stripe narrows as the roof falls round the end corners, so it stops square where
-    # they start; the window band stops at the rear corner too, beside the last pane, and goes
-    # round the front corner only as the black pillar beside the windscreen.
-    if band == CANT and (front_corner or rear_corner):
+    # The cant stripe narrows as the roof falls round the end corners, so the shell's stripe
+    # stops at the flat stations just inside them and a round-ended panel (`stripe_end`)
+    # finishes it; the window band stops there at the rear too and `band_end` finishes it behind
+    # the last pane. At the front the band goes round the corner as the pillar of the windscreen.
+    front_end_zone, rear_end_zone = z > FRONT - FRONT_PLAN_R - 0.15, z < REAR + REAR_PLAN_R + 0.15
+    if band == CANT and (front_end_zone or rear_end_zone):
         return 'white'
-    if band == WINDOW and rear_corner:
+    if band == WINDOW and rear_end_zone:
         return 'white'
     return BAND_CELLS[band]
 
@@ -244,8 +247,12 @@ def round_columns(rows, pulls):
     """Rounds the corners of a decal grid from `end_columns` in the near model: `pulls` maps a
     column index (negative from the far end) to how far its bottom and top points move in, as
     (bottom, top)."""
-    if FAR:
-        return rows
+    return rows if FAR else pull_columns(rows, pulls)
+
+
+def pull_columns(rows, pulls):
+    """Moves the bottom and top points of decal grid columns in, in both models: `pulls` maps a
+    column index (negative from the far end) to (bottom, top) distances."""
     count = len(rows[0])
     for c, (low, high) in pulls.items():
         for r, dy in ((0, low), (len(rows) - 1, -high)):
@@ -262,8 +269,8 @@ parts = [shell]
 FRONT_DOOR = (3.72, 4.82)
 MID_DOOR = (-0.55, 0.65)
 LEFT_PANES = [(4.0, 4.93), (2.55, 3.85), (1.2, 2.42), (-0.15, 1.07), (-1.5, -0.28), (-2.85, -1.63),
-              (-4.2, -2.98), (-4.96, -4.33)]
-RIGHT_PANES = [(2.55, 3.6), (0.78, 2.42), (-1.5, -0.68), (-2.85, -1.63), (-4.2, -2.98), (-4.96, -4.33)]
+              (-4.2, -2.98), (-4.88, -4.33)]
+RIGHT_PANES = [(2.55, 3.6), (0.78, 2.42), (-1.5, -0.68), (-2.85, -1.63), (-4.2, -2.98), (-4.88, -4.33)]
 G0, G1 = WINDOW_BAND[0] + 0.07, WINDOW_BAND[1] - 0.06
 for side, panes in ((1, LEFT_PANES), (-1, RIGHT_PANES)):
     for i, (z0, z1) in enumerate(panes):
@@ -271,6 +278,15 @@ for side, panes in ((1, LEFT_PANES), (-1, RIGHT_PANES)):
         # A thin rail across each pane where its top-hinged hopper opens.
         parts += detail([side_panel(f'rail-{side}-{i}', z0 + 0.02, z1 - 0.02, 2.2, 2.225, 'trim-black', side=side,
                                     depth=3)])
+    # The window band's rear end, round-cornered behind the last pane and clear of the corner.
+    parts.append(side_panel(f'band-end-{side}', REAR + REAR_PLAN_R + 0.07, REAR + REAR_PLAN_R + 0.3,
+                            WINDOW_BAND[0], WINDOW_BAND[1], 'trim-black', side=side, r=0.08))
+    # The cant stripe's ends, round, overlapping the shell's stripe on the flat side.
+    cant_top = ROOF - ROOF_R
+    for end, (z0, z1) in (('front', (FRONT - FRONT_PLAN_R - 0.4, FRONT - FRONT_PLAN_R - 0.04)),
+                          ('rear', (REAR + REAR_PLAN_R + 0.04, REAR + REAR_PLAN_R + 0.4))):
+        parts.append(side_panel(f'stripe-end-{end}-{side}', z0, z1, CANT_LOW, cant_top, 'bus-green', side=side,
+                                r=(cant_top - CANT_LOW) / 2 - 0.002))
 
 
 def door(name, z0, z1):
@@ -301,14 +317,20 @@ parts += door('door-middle', *MID_DOOR)
 # Front: the windscreen wraps round the corners inside a black surround, under the destination
 # sign; headlamp clusters with the indicators round the corners, a lower grille, bumper and plate.
 FRONT_FLAT = HALF_W - FRONT_PLAN_R
-SCREEN_PHIS = segs([18, 36, 54, 70], [35, 70])
+# The glass wraps most of the way round the corner; the surround goes on to the side, so the
+# pillar beside the windscreen is a narrow black strip that turns with the corner, and its foot
+# rises to the bottom of the window band there.
+GLASS_PHIS = segs([18, 36, 54, 72], [35, 70])
+SURROUND_PHIS = GLASS_PHIS + segs([82, 90], [90])
 # The outer columns are pulled in at the top and bottom, so the corners of the glass read round.
 SCREEN_ROUND = {0: (0.04, 0.07), 1: (0.008, 0.015), -2: (0.008, 0.015), -1: (0.04, 0.07)}
-parts.append(decal('screen-surround', shell, round_columns(end_columns(
-    FRONT, FRONT_PLAN_R, 1, [0.0, FRONT_FLAT], SCREEN_PHIS, (1.32, 2.6)), SCREEN_ROUND), 'trim-black', offset=0.006,
-    skirt=None))
+SURROUND_FOOT = segs({0: (0.08, 0), 1: (0.055, 0), 2: (0.025, 0), -3: (0.025, 0), -2: (0.055, 0), -1: (0.08, 0)},
+                     {0: (0.08, 0), 1: (0.03, 0), -2: (0.03, 0), -1: (0.08, 0)})
+parts.append(decal('screen-surround', shell, pull_columns(end_columns(
+    FRONT, FRONT_PLAN_R, 1, [0.0, FRONT_FLAT], SURROUND_PHIS, (1.32, 2.6)), SURROUND_FOOT), 'trim-black',
+    offset=0.006, skirt=None))
 parts.append(decal('windscreen', shell, round_columns(end_columns(
-    FRONT, FRONT_PLAN_R, 1, [0.0, FRONT_FLAT], SCREEN_PHIS[:-1], (1.38, 2.54)), SCREEN_ROUND), 'glass-light',
+    FRONT, FRONT_PLAN_R, 1, [0.0, FRONT_FLAT], GLASS_PHIS, (1.38, 2.54)), SCREEN_ROUND), 'glass-light',
     offset=0.012))
 # The windscreen is split down the middle, the near model only.
 parts += detail([face_panel('screen-split', -0.015, 0.015, 1.36, 2.56, 'trim-black', depth=3)])
@@ -352,26 +374,32 @@ def bumper_profile(y0, y1, out):
     return pts + [(-0.01, y1)]
 
 
-# The bumpers sink into the body as they round the end corners, so little stands proud where the
-# corner turns into the silhouette seen from three-quarter: the share of the stand-off left at
-# each corner point, from straight ahead to the side, where they end flush.
-BUMPER_FADE = segs([1.0, 0.8, 0.5, 0.25, 0.1, 0.04], [1.0, 0.45, 0.04])
+# Each bumper wraps round its end and closes in a round nose that eases into the side: the share
+# of the stand-off (and, with it, of the height) left at each corner point, from straight ahead to
+# the side, then at points on the side as (distance past the corner, share), falling in a quarter
+# ellipse to nothing inside the body. The front one ends short of the front door.
+FRONT_FADE = segs(([1.0, 0.97, 0.88, 0.7, 0.45], [(0.05, 0.25), (0.09, 0.0)]),
+                  ([1.0, 0.85, 0.45], [(0.09, 0.0)]))
+REAR_FADE = segs(([1.0, 1.0, 0.98, 0.94, 0.86], [(0.1, 0.7), (0.18, 0.48), (0.24, 0.22), (0.27, 0.0)]),
+                 ([1.0, 0.97, 0.86], [(0.15, 0.55), (0.27, 0.0)]))
 
 
-def bumper(name, face, plan_r, sign, profile):
+def bumper(name, face, plan_r, sign, profile, fade):
     """Wrap-around bumper: `profile` swept round one end from side to side at the body surface.
-    Round the corners its stand-off shrinks until it sinks flush at the sides, so it has no stub
-    at the corners. Capped at the sunk ends."""
+    Round the corners its stand-off and height shrink until it sinks into the sides, so it has no stub
+    at the corners, and it closes into a slim nose inside the side, where its caps are hidden."""
     left = []
-    for k, g in enumerate(BUMPER_FADE):
-        p, o = corner_point(face, plan_r, sign, 90 * k / (len(BUMPER_FADE) - 1), 0)
+    corner, run_out = fade
+    for k, g in enumerate(corner):
+        p, o = corner_point(face, plan_r, sign, 90 * k / (len(corner) - 1), 0)
         left.append(((p[0], p[2]), (o[0], o[2]), g))
+    left += [((HALF_W, face - sign * (plan_r + d)), (1.0, 0.0), g) for d, g in run_out]
     path = [((-x, z), (-nx, nz), g) for (x, z), (nx, nz), g in reversed(left[1:])] + left
     yc = sum(y for _, y in profile) / len(profile)
     bm = new_bmesh()
     loops = []
     for (x, z), (nx, nz), g in path:
-        f = 0.55 + 0.45 * g          # the section also loses height as it sinks
+        f = 0.2 + 0.8 * g            # the section also loses height as it sinks, clear of the skirt
         loops.append([bm.verts.new(V(x + (-0.01 + g * (o + 0.01)) * nx, yc + f * (y - yc),
                                      z + (-0.01 + g * (o + 0.01)) * nz)) for o, y in profile])
     n = len(profile)
@@ -386,7 +414,7 @@ def bumper(name, face, plan_r, sign, profile):
     return new_object(name, bm)
 
 
-parts.append(bumper('bumper-front', FRONT, FRONT_PLAN_R, 1, bumper_profile(FLOOR, FLOOR + 0.24, 0.07)))
+parts.append(bumper('bumper-front', FRONT, FRONT_PLAN_R, 1, bumper_profile(FLOOR, FLOOR + 0.24, 0.07), FRONT_FADE))
 parts.append(plate('plate-front', (0, FLOOR + 0.12, FRONT + 0.076), cell='plate-yellow'))
 
 # Rear: rear window, lamp columns round the corners (reversing lamp, brake lamp, indicator from
@@ -411,7 +439,7 @@ def tail_cell(r, c):
 
 
 parts.append(pair(decal('tail-lamp', shell, tail_rows, tail_cell, offset=0.012)))
-parts.append(bumper('bumper-rear', REAR, REAR_PLAN_R, -1, bumper_profile(FLOOR, FLOOR + 0.24, 0.07)))
+parts.append(bumper('bumper-rear', REAR, REAR_PLAN_R, -1, bumper_profile(FLOOR, FLOOR + 0.24, 0.07), REAR_FADE))
 parts.append(plate('plate-rear', (0, 0.86, REAR - 0.014), facing='rear', cell='plate-yellow'))
 
 # Sides: repeaters behind the front wheels, a rubbing strip along the lower side between the
@@ -423,14 +451,15 @@ def rub_strips(side):
     spans = [(REAR + 0.3, REAR_AXLE - ARCH - 0.1), (REAR_AXLE + ARCH + 0.1, FRONT_AXLE - ARCH - 0.1),
              (FRONT_AXLE + ARCH + 0.1, FRONT - 0.3)]
     if side < 0:
-        cut = []
-        for a, b in spans:
-            for d0, d1 in (MID_DOOR, FRONT_DOOR):
-                if a < d0 < b:
-                    cut.append((a, d0 - 0.05))
-                    a = d1 + 0.05
-            cut.append((a, b))
-        spans = [(a, b) for a, b in cut if b - a > 0.2]
+        # Cut out each door with a margin, wherever it overlaps a span.
+        for d0, d1 in (MID_DOOR, FRONT_DOOR):
+            cut = []
+            for a, b in spans:
+                if b <= d0 - 0.05 or a >= d1 + 0.05:
+                    cut.append((a, b))
+                    continue
+                cut += [(a, d0 - 0.05), (d1 + 0.05, b)]
+            spans = [(a, b) for a, b in cut if b - a > 0.2]
     return [side_panel(f'rub-{side}-{k}', a, b, 0.72, 0.78, 'dark-grey', side=side, depth=2) for k, (a, b) in
             enumerate(spans)]
 

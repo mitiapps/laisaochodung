@@ -2,15 +2,16 @@
 """Debris door: a car's front door torn off in a crash, lying flat on the road, outer skin up.
 
 It is the sedan's front door: painted skin, a black window frame and belt seal as the sedan's
-black pillars and seals, a soft shoulder line about 9 cm under the belt and a flush pull
-handle, a chrome strip on a dark recess. The door panel is a solid slab whose top is the outer skin: it bows up across the
-door's height to the shoulder line, bows a little along the door, and rolls over in a 3 cm radius
-at every edge onto the shut faces; its corners are round in plan. Above it the window frame rises
-from the belt with rounded corners all round: the front post stands on the belt in a small curve,
-leans back a little and rolls into the top in a wide one. It is a round black bar swept round the
-outline with the cracked window still in it. Two round hinge knuckles stand on the front edge and
-a rounded mirror sail fills the frame's front corner. The faces that rest on the road (the inner
-trim and the bar's underside) are left out, since debris only turns about the vertical.
+black pillars and seals, a soft shoulder line about 9 cm under the belt and a flush pull handle,
+a chrome strip laid onto the skin. The door panel is a solid slab whose top is the outer
+skin: it bows up across the door's height to the shoulder line and rolls over in a 3 cm radius at
+every edge onto the shut faces; its corners are round in plan. Above it the window frame rises
+from the belt with rounded corners all round: both posts stand on the belt in a round curve, clear
+of the skin's rolled edge, and the front post leans back a little and rolls into the top in a wide
+one. It is a round black bar swept round the outline with the cracked window still in it. Two
+hinge knuckles, half barrels with domed ends, stand on the front edge and a rounded mirror sail
+fills the frame's front corner. The faces that rest on the road (the inner trim and the bar's
+underside) are left out, since debris only turns about the vertical.
 
 Lying flat: the door's length runs along x (hinge side at +x), its height along z (sill at -z).
 """
@@ -40,7 +41,6 @@ EDGE_R = 0.03        # radius of the skin's roll onto the shut faces
 CREASE = BELT - 0.09  # shoulder line, the skin's highest line across the door
 CROWN = 0.045        # skin height gained from the sill up to the shoulder line
 BELT_CROWN = 0.018   # what is left of it at the belt
-BOW = 0.005          # bow along the door
 ROLL = [EDGE_R * (1 - math.cos(math.radians(a))) for a in (0, 30, 60, 90)]
 CORNER = EDGE_R     # plan radius of the skin's corners, ending on the grid lines of the roll
 
@@ -81,15 +81,17 @@ def rounded(x, z):
 def skin_point(x, z):
     """Vehicle-frame point of the skin over grid point (x, z)."""
     px, pz, edge = rounded(x, z)
-    bow = BOW * (1 - (2 * px / LENGTH) ** 2)
-    return px, Y0 + crown(pz) + bow - drop(edge), pz
+    return px, Y0 + crown(pz) - drop(edge), pz
 
 
-XS = [REAR + d for d in ROLL] + [0.0] + [HINGE - d for d in reversed(ROLL)]
-ZS = ([SILL + d for d in ROLL] + [SILL + 0.35 * (CREASE - SILL), SILL + 0.7 * (CREASE - SILL), CREASE,
-                                   CREASE + 0.5 * (BELT - EDGE_R - CREASE)]
+XS = [REAR + d for d in ROLL] + [HINGE - d for d in reversed(ROLL)]
+ZS = ([SILL + d for d in ROLL] + [SILL + 0.5 * (CREASE - SILL), CREASE, CREASE + 0.5 * (BELT - EDGE_R - CREASE)]
       + [BELT - d for d in reversed(ROLL)])
 BELT_SEAL = ZS.index(BELT - ROLL[-1])   # rows from here to the belt carry the black seal
+# The seal runs between the door's end rolls; round each belt corner the skin stays painted, so
+# the paint turns down round the whole corner in one piece and the seal stops square across the
+# belt's roll, where the end rolls start.
+SEAL_COLUMNS = range(len(ROLL) - 1, len(XS) - len(ROLL))
 
 
 def skin_slab():
@@ -101,7 +103,7 @@ def skin_slab():
     for r in range(rows - 1):
         for c in range(cols - 1):
             face = bm.faces.new((top[r][c], top[r][c + 1], top[r + 1][c + 1], top[r + 1][c]))
-            fill_cell(bm, [face], 'trim-black' if r >= BELT_SEAL else PAINT)
+            fill_cell(bm, [face], 'trim-black' if r >= BELT_SEAL and c in SEAL_COLUMNS else PAINT)
     rim = ([(0, c) for c in range(cols)] + [(r, cols - 1) for r in range(1, rows)]
            + [(rows - 1, c) for c in range(cols - 2, -1, -1)] + [(r, 0) for r in range(rows - 2, 0, -1)])
     low = [bm.verts.new(V(top[r][c].co.x, 0.0, -top[r][c].co.y)) for r, c in rim]
@@ -122,7 +124,7 @@ BAR = 0.035
 FRONT_TOP = HINGE - 0.12   # the front post leans back only a little from its foot
 CORNER_R = 0.09
 FRONT_R = 0.14             # the front post rolls into the top of the frame in a wide curve
-FOOT_R = 0.04              # and stands on the belt in a small one
+FOOT_R = 0.06              # both posts stand on the belt in a round curve
 top_z = TOP - BAR / 2
 rear_x = REAR + 0.06
 corner = [(rear_x + CORNER_R * (1 - math.sin(math.radians(a))), top_z - CORNER_R * (1 - math.cos(math.radians(a))))
@@ -144,11 +146,13 @@ def round_corner(a, apex, b, back, steps=3):
     return pts
 
 
-POST_FOOT = (HINGE - 0.04, BELT)
-REAR_FOOT = (REAR + 0.02, BELT)
-OUTLINE = [*round_corner(REAR_FOOT, POST_FOOT, (FRONT_TOP, top_z), FOOT_R),
-           *round_corner(POST_FOOT, (FRONT_TOP, top_z), corner[0], FRONT_R, steps=4), *corner,
-           REAR_FOOT]
+# The posts stand on the belt clear of the skin's rolled edge, so the bar's outer side stays on
+# the flat of the skin.
+POST_FOOT = (HINGE - 0.05, BELT)
+REAR_FOOT = (REAR + 0.05, BELT)
+OUTLINE = [*round_corner(REAR_FOOT, POST_FOOT, (FRONT_TOP, top_z), FOOT_R, steps=4),
+           *round_corner(POST_FOOT, (FRONT_TOP, top_z), corner[0], FRONT_R, steps=5), *corner,
+           *round_corner(corner[-1], REAR_FOOT, POST_FOOT, FOOT_R)]
 # Bar section (in-plane offset, height): round on top; its flat underside lies on the road, unseen,
 # and is left out.
 PROFILE = [(-BAR / 2, 0.0), (BAR / 2, 0.0)] + [
@@ -223,21 +227,19 @@ def cracks():
 
 def handle():
     """Flush pull handle under the shoulder line, as on the sedan: a chrome strip 13 by 1.8 cm
-    on a slightly larger dark recess, both laid flat on the skin."""
-    def flat(name, x0, x1, half, cell, offset):
-        rows = [[((x, 0.3, z), (0, 1, 0)) for x in (x0, x1)] for z in (-half, half)]
-        return decal(name, skin, rows, cell, offset=offset, skirt=None)
-
-    return join('handle', [flat('handle-recess', -0.375, -0.225, 0.017, 'dark-grey', 0.003),
-                           flat('handle-strip', -0.365, -0.235, 0.009, 'chrome', 0.006)])
+    laid onto the skin, following its crown, its ends rounded off in plan."""
+    x0, x1, half, end = -0.365, -0.235, 0.009, 0.008
+    cols = [(x0, 0.45), (x0 + end, 1.0), (x1 - end, 1.0), (x1, 0.45)]
+    rows = [[((x, 0.3, side * half * share), (0, 1, 0)) for x, share in cols] for side in (-1, 1)]
+    return decal('handle', skin, rows, 'chrome', offset=0.006, skirt=None)
 
 
 SAIL = [(HINGE - 0.05, BELT), (HINGE - 0.13, BELT + 0.12), (HINGE - 0.23, BELT)]
-SAIL_OUTLINE = [p for k in range(3) for p in round_corner(SAIL[k - 1], SAIL[k], SAIL[(k + 1) % 3], 0.05, 3)]
+SAIL_OUTLINE = [p for k in range(3) for p in round_corner(SAIL[k - 1], SAIL[k], SAIL[(k + 1) % 3], 0.05, 2)]
 SAIL_H = 0.034
 # The sail's sides roll over into its top on a quarter ellipse, 1.2 cm in and the full height up:
-# (inset from the outline, height) of each ring, turning by under 40 degrees at each.
-SAIL_ROLL = [(0.012 * (1 - math.cos(math.radians(a))), SAIL_H * math.sin(math.radians(a))) for a in (0, 30, 60, 90)]
+# (inset from the outline, height) of each ring, turning by under 50 degrees at each.
+SAIL_ROLL = [(0.012 * (1 - math.cos(math.radians(a))), SAIL_H * math.sin(math.radians(a))) for a in (0, 45, 90)]
 
 
 def mirror_sail():
@@ -260,18 +262,26 @@ def mirror_sail():
 
 def knuckle(z, radius=0.012, length=0.07, y=0.03, steps=5):
     """Hinge knuckle on the front edge: half a round barrel along the door's height, standing
-    out of the shut face, its flat side against it and its ends rounded off."""
+    out of the shut face with its flat side against it, its ends domed over."""
     bm = new_bmesh()
-    # (distance along the barrel from its middle, share of the radius) of each ring.
-    ends = [(-length / 2, 0.5), (-length / 2 + 0.5 * radius, 0.95), (length / 2 - 0.5 * radius, 0.95), (length / 2, 0.5)]
-    rings = [[bm.verts.new(V(HINGE + share * radius * math.sin(math.pi * k / steps),
-                             y + share * radius * math.cos(math.pi * k / steps), z + dz)) for k in range(steps + 1)]
-             for dz, share in ends]
+    # (distance along the barrel from its middle, share of the radius) of each ring; the dome
+    # closes on a single point at each end.
+    domes = [(math.radians(a), math.sin(math.radians(a))) for a in (40, 75)]
+    ends = [(-(length / 2 - radius * (1 - math.cos(a))), share) for a, share in domes]
+    ends += [(-dz, share) for dz, share in reversed(ends)]
+
+    def arc(dz, share):
+        return [bm.verts.new(V(HINGE + share * radius * math.sin(math.pi * k / steps),
+                               y + share * radius * math.cos(math.pi * k / steps), z + dz)) for k in range(steps + 1)]
+
+    rings = [arc(dz, share) for dz, share in ends]
+    tips = [bm.verts.new(V(HINGE, y, z - length / 2)), bm.verts.new(V(HINGE, y, z + length / 2))]
     for a, b in zip(rings, rings[1:]):
         for k in range(steps):
             bm.faces.new((a[k], a[k + 1], b[k + 1], b[k]))
-    bm.faces.new(rings[0])
-    bm.faces.new(list(reversed(rings[-1])))
+    for tip, ring in zip(tips, (rings[0], rings[-1])):
+        for k in range(steps):
+            bm.faces.new((tip, ring[k + 1], ring[k]))
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     fill_cell(bm, bm.faces, 'metal-dark')
     return new_object(f'hinge-{z}', bm)
@@ -284,6 +294,8 @@ details = [
     cracks(),
 ]
 
-body = finish(join('body', [skin, frame, glass, *details]))
+# Every edge of the door is a rounded one, the round bar's and the sail's turning by up to 50
+# degrees between faces, so the smoothing angle sits above that.
+body = finish(join('body', [skin, frame, glass, *details]), angle=55)
 recentre([body])
 export_model(KEY, body)
